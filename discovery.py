@@ -27,7 +27,7 @@ def fetch_naver_finance_news(max_items: int = 20) -> list[str]:
         r = requests.get(url, headers=headers, timeout=10)
         soup = BeautifulSoup(r.text, "html.parser")
         headlines = [a.get_text(strip=True)
-                     for a in soup.select("dl.articleSubject a")]
+                     for a in soup.select("dd.articleSubject a, dt.articleSubject a")]
         return headlines[:max_items]
     except Exception:
         return []
@@ -42,25 +42,27 @@ def fetch_volume_leaders(top_n: int = 20) -> list[str]:
         return []
 
 
-# ── 3. 네이버 증권 토론방 언급 ────────────────────────
+# ── 3. 네이버 검색상위 종목 (개인투자자 관심도) ───────
 def fetch_naver_discussion(top_n: int = 10) -> list[dict]:
     """
-    종목 토론방 전체 목록에서 최근 1시간 내 게시글이 많은 종목을 추린다.
-    (상세 크롤링 없이 종토 메인 페이지 기반)
+    네이버 증권 '검색상위 종목' 페이지 기반.
+    (기존 토론방 페이지가 폐지되어 검색 관심도로 대체)
     """
-    url = "https://finance.naver.com/opinion/"
+    url = "https://finance.naver.com/sise/lastsearch2.naver"
     headers = {"User-Agent": "Mozilla/5.0"}
-    counts: dict[str, int] = {}
     try:
         r = requests.get(url, headers=headers, timeout=10)
+        r.encoding = "euc-kr"
         soup = BeautifulSoup(r.text, "html.parser")
-        for a in soup.select("td.name a"):
-            code_match = re.search(r"code=(\d{6})", a.get("href", ""))
-            if code_match:
-                code = code_match.group(1)
-                counts[code] = counts.get(code, 0) + 1
-        top = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:top_n]
-        return [{"ticker": t, "mentions": c} for t, c in top]
+        results = []
+        for a in soup.select("a.tltle"):
+            m = re.search(r"code=(\d{6})", a.get("href", ""))
+            if m:
+                results.append({"ticker": m.group(1),
+                                "name": a.get_text(strip=True)})
+            if len(results) >= top_n:
+                break
+        return results
     except Exception:
         return []
 
