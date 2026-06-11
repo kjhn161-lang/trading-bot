@@ -1,0 +1,164 @@
+"""
+KIS API 시세·잔고·주문 함수 모음.
+"""
+import datetime as dt
+import requests
+import pandas as pd
+from config import KIS_BASE_URL, KIS_ACCOUNT, KIS_AC_CODE
+from kis_auth import kiwoom_headers
+
+
+# ── 현재가 ───────────────────────────────────────────
+def get_price(ticker: str) -> float:
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-price"
+    params = {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": ticker}
+    res = requests.get(url, headers=kiwoom_headers("FHKST01010100"),
+                       params=params, timeout=10).json()
+    return float(res["output"]["stck_prpr"])
+
+
+# ── 1분봉 ────────────────────────────────────────────
+def get_minute_candle(ticker: str,
+                      start: dt.datetime,
+                      cnt: int = 300) -> pd.DataFrame:
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice"
+    params = {
+        "FID_COND_MRKT_DIV_CODE": "J",
+        "FID_INPUT_ISCD":         ticker,
+        # 현재 시각 기준 과거 분봉 조회 (000000은 데이터 없음)
+        "FID_INPUT_HOUR_1":       dt.datetime.now().strftime("%H%M%S"),
+        "FID_PW_DATA_INCU_YN":    "N",
+        "FID_ETC_CLS_CODE":       "",
+    }
+    r = requests.get(url, headers=kiwoom_headers("FHKST03010200", ),
+                     params=params, timeout=10)
+    r.raise_for_status()
+    js = r.json()
+    if js.get("rt_cd") != "0" or not js.get("output2"):
+        raise ValueError(f"{ticker} 분봉 없음 | {js.get('msg1')}")
+
+    df = pd.DataFrame(js["output2"])
+    df[["stck_oprc","stck_hgpr","stck_lwpr","stck_prpr"]] = \
+        df[["stck_oprc","stck_hgpr","stck_lwpr","stck_prpr"]].astype(float)
+    df["datetime"] = pd.to_datetime(
+        df["stck_bsop_date"] + df["stck_cntg_hour"], format="%Y%m%d%H%M%S")
+    df = df.rename(columns={
+        "stck_oprc": "open", "stck_hgpr": "high",
+        "stck_lwpr": "low",  "stck_prpr": "close",
+        "cntg_vol":  "volume",
+    })
+    return (df[["datetime","open","high","low","close","volume"]]
+            .set_index("datetime").sort_index())
+
+
+# ── 잔고 조회 ────────────────────────────────────────
+def get_balance(account: str = KIS_ACCOUNT,
+                code: str = KIS_AC_CODE) -> list[dict]:
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance"
+    params = {
+        "CANO": account, "ACNT_PRDT_CD": code,
+        "AFHR_FLPR_YN": "N", "OFL_YN": "",
+        "INQR_DVSN": "02", "UNPR_DVSN": "01",
+        "PRCS_DVSN": "01", "FUND_STTL_ICLD_YN": "N",
+        "FNCG_AMT_AUTO_RDPT_YN": "N",
+        "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
+    }
+    js = requests.get(url, headers=kiwoom_headers("TTTC8434R"),
+                      params=params, timeout=10).json()
+    if js.get("rt_cd") != "0":
+        raise RuntimeError(f"balance error ➜ {js.get('msg1')}")
+    return [
+        {"ticker": d["pdno"].strip(),
+         "qty":    int(d["hldg_qty"]),
+         "avg":    float(d["pchs_avg_pric"])}
+        for d in js["output1"]
+    ]
+
+
+def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
+                           code: str = KIS_AC_CODE) -> dict:
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance"
+    params = {
+        "CANO": account, "ACNT_PRDT_CD": code,
+        "AFHR_FLPR_YN": "N", "OFL_YN": "",
+        "INQR_DVSN": "02", "UNPR_DVSN": "01",
+        "PRCS_DVSN": "01", "FUND_STTL_ICLD_YN": "N",
+        "FNCG_AMT_AUTO_RDPT_YN": "N",
+        "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
+    }
+    js = requests.get(url, headers=kiwoom_headers("TTTC8434R"),
+                      params=params, timeout=10).json()
+    if js.get("rt_cd") != "0":
+        raise RuntimeError(f"balance error ➜ {js.get('msg1')}")
+
+    cash = float(js["output2"][0]["dnca_tot_amt"])
+    positions_list, equity_val = [], 0.0
+    for d in js["output1"]:
+        qty = int(d["hldg_qty"])
+        if qty == 0:
+            continue
+        price = float(d["prpr"])
+        val   = qty * price
+        equity_val += val
+        positions_list.append({
+            "ticker": d["pdno"], "qty": qty,
+            "price": price, "value": val,
+            "avg": float(d["pchs_avg_pric"]),
+        })
+    return {"cash": cash, "positions": positions_list,
+            "total_val": cash + equity_val}
+
+
+# ── 시장가 주문 ──────────────────────────────────────
+def order_market(side: str, ticker: str, qty: int,
+                 account_no: str = KIS_ACCOUNT,
+                 prod_code: str = KIS_AC_CODE) -> bool:
+    import datetime as dt
+    from sheets import log_trade, alert
+
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
+    payload = {
+        "CANO": account_no, "ACNT_PRDT_CD": prod_code,
+        "PDNO": ticker, "ORD_DVSN": "03",
+        "ORD_QTY": str(qty), "ORD_UNPR": "0",
+    }
+    # 매수 TTTC0802U / 매도 TTTC0801U — tr_id가 다르다!
+    tr_id = "TTTC0802U" if side.lower() == "buy" else "TTTC0801U"
+    res = requests.post(url, headers=kiwoom_headers(tr_id),
+                        json=payload, timeout=10).json()
+
+    log_trade([dt.datetime.now().isoformat(), ticker, side, qty,
+               res.get("rt_cd"), res.get("msg1")])
+
+    if res.get("rt_cd") != "0":
+        alert(f"주문실패 {ticker}: {res.get('msg1')}", level="ERROR", critical=True)
+        return False
+
+    alert(f"{ticker} {side.upper()} {qty}주 주문완료", level="INFO")
+    return True
+
+
+# ── 거래량 상위 종목 스크리닝 (종목 탐색용) ────────────
+def get_volume_leaders(market: str = "J", top_n: int = 20) -> list[str]:
+    """거래량 상위 종목 티커 반환. market='J'(코스피) 'Q'(코스닥)"""
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/volume-rank"
+    params = {
+        "FID_COND_MRKT_DIV_CODE": market,
+        "FID_COND_SCR_DIV_CODE":  "20171",
+        "FID_INPUT_ISCD":         "0000",
+        "FID_DIV_CLS_CODE":       "0",
+        "FID_BLNG_CLS_CODE":      "0",
+        "FID_TRGT_CLS_CODE":      "111111111",
+        "FID_TRGT_EXLS_CLS_CODE": "000000",
+        "FID_INPUT_PRICE_1":      "",
+        "FID_INPUT_PRICE_2":      "",
+        "FID_VOL_CNT":            "",
+        "FID_INPUT_DATE_1":       "",
+    }
+    r = requests.get(url, headers=kiwoom_headers("FHPST01710000"),
+                     params=params, timeout=10)
+    r.raise_for_status()
+    js = r.json()
+    if js.get("rt_cd") != "0":
+        return []
+    return [d["stck_shrn_iscd"] for d in js.get("output", [])[:top_n]]
