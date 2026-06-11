@@ -25,6 +25,7 @@ from indicators import add_indicators, latest_record, signal_row, safe_num
 from trader import check_risk_exit, process_order_batch
 from discovery import discover_pool, morning_briefing
 from notify import send_telegram
+from report import closing_briefing
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -36,6 +37,7 @@ last_signal_min = (-1, -1)
 last_pool_refresh = dt.datetime.min.replace(tzinfo=tz)
 POOL_REFRESH_MIN  = 30   # 종목 pool 재탐색 주기(분)
 last_briefing_date: dt.date | None = None   # 아침 브리핑 발송일
+last_close_report_date: dt.date | None = None   # 마감 브리핑 발송일
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -62,7 +64,8 @@ def _build_gpt_prompt(price_json: str, news_prompt: str,
 
 
 def run_trading_loop():
-    global signal_rows, last_signal_min, last_pool_refresh, last_briefing_date
+    global signal_rows, last_signal_min, last_pool_refresh, \
+        last_briefing_date, last_close_report_date
 
     print("[✓] 트레이딩 루프 시작")
     err_cnt = 0
@@ -77,8 +80,16 @@ def run_trading_loop():
         if now.time() < dt.time(8, 20):
             time.sleep(30); continue
         if now.time() >= dt.time(15, 30):
-            # Railway에서 프로세스를 죽이지 않고 다음날 장까지 대기
-            alert("장 마감 → 다음 영업일까지 대기", level="INFO")
+            # 장 마감 손익 브리핑 (하루 1회, 평일만)
+            if last_close_report_date != now.date() and now.weekday() < 5:
+                last_close_report_date = now.date()
+                try:
+                    if send_telegram(closing_briefing()):
+                        alert("마감 브리핑 텔레그램 발송 완료", level="INFO")
+                except Exception as e:
+                    alert(f"마감 브리핑 오류: {e}", level="WARN")
+                # Railway에서 프로세스를 죽이지 않고 다음날 장까지 대기
+                alert("장 마감 → 다음 영업일까지 대기", level="INFO")
             HIST_BUF.clear()
             candle_cache.clear()
             last_time.clear()
