@@ -131,3 +131,47 @@ def discover_pool(current_pool: list[str],
     # 기존 pool 과 합산, 중복 제거, 최대 max_picks
     combined = list(dict.fromkeys(picks + current_pool))
     return combined[:max_picks]
+
+
+# ── 6. 아침 브리핑 (텔레그램용) ──────────────────────
+def morning_briefing(pool: list[str]) -> str:
+    """
+    봇이 보는 4개 소스 데이터를 GPT로 요약한 장 시작 브리핑 텍스트 생성.
+    """
+    news       = fetch_naver_finance_news(20)
+    vol_lead   = fetch_volume_leaders(20)
+    discussion = fetch_naver_discussion(10)
+    tweets     = fetch_twitter_mentions(max_results=20)
+
+    context = json.dumps({
+        "naver_news_headlines": news,
+        "volume_leaders_tickers": vol_lead,
+        "naver_search_top": discussion,
+        "twitter_snippets": tweets,
+        "today_trading_pool": pool,
+    }, ensure_ascii=False)
+
+    prompt = f"""
+너는 주식 데이 트레이딩 보조 비서야. 아래는 자동매매 봇이 오늘 장 시작 전에 수집한 데이터야.
+{context}
+
+이걸 바탕으로 한국어로 간결한 아침 브리핑을 작성해줘. 형식:
+
+📈 오늘의 시장 브리핑 (날짜)
+
+1️⃣ 주요 뉴스 요약 (3~5줄, 시장에 영향 큰 것 위주)
+2️⃣ 거래량/관심 상위 종목 (종목명과 코드, 눈에 띄는 흐름)
+3️⃣ 오늘 봇이 모니터링할 종목 pool 과 그 이유
+4️⃣ 오늘 주의할 점 한 줄
+
+마크다운 기호(#, *) 없이 일반 텍스트와 이모지만 사용해.
+"""
+    try:
+        resp = client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            timeout=60,
+        )
+        return (resp.choices[0].message.content or "").strip()
+    except Exception as e:
+        return f"📈 아침 브리핑 생성 실패: {e}\n수집 데이터 요약 — 뉴스 {len(news)}건, 거래량상위 {len(vol_lead)}종목, 관심상위 {len(discussion)}종목, pool: {pool}"
