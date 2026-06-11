@@ -14,8 +14,23 @@ _SCOPES = [
 ]
 
 def _build_gc():
-    sa_info = json.loads(GOOGLE_SA_JSON)
-    creds   = Credentials.from_service_account_info(sa_info, scopes=_SCOPES)
+    raw = GOOGLE_SA_JSON.strip()
+    # base64 로 넣은 경우도 지원 ('{' 로 시작하지 않으면 디코드 시도)
+    if not raw.startswith("{"):
+        import base64
+        try:
+            raw = base64.b64decode(raw).decode("utf-8")
+        except Exception:
+            pass
+    try:
+        sa_info = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(
+            "GOOGLE_SA_JSON 환경변수가 올바른 JSON이 아닙니다. "
+            "service_account.json 파일 전체 내용을 그대로 붙여넣거나 "
+            f"base64 인코딩 값을 넣어주세요. (파싱 오류: {e})"
+        ) from e
+    creds = Credentials.from_service_account_info(sa_info, scopes=_SCOPES)
     return gspread.authorize(creds)
 
 gc = _build_gc()
