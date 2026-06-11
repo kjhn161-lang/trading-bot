@@ -40,8 +40,9 @@ def closing_briefing() -> str:
             for p in snap["positions"]:
                 pnl = (p["price"] / p["avg"] - 1) * 100 if p["avg"] else 0
                 emoji = "🔴" if pnl < 0 else "🟢"
+                label = f"{p['name']}({p['ticker']})" if p.get("name") else p["ticker"]
                 lines.append(
-                    f"  {emoji} {p['ticker']}: {p['qty']}주 "
+                    f"  {emoji} {label}: {p['qty']}주 "
                     f"평단 {p['avg']:,.0f} → 현재 {p['price']:,.0f} "
                     f"({pnl:+.2f}%)  평가 {p['value']:,.0f}원"
                 )

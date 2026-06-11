@@ -102,6 +102,7 @@ def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
         equity_val += val
         positions_list.append({
             "ticker": d["pdno"], "qty": qty,
+            "name": d.get("prdt_name", "").strip(),
             "price": price, "value": val,
             "avg": float(d["pchs_avg_pric"]),
         })
