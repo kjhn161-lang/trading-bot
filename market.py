@@ -107,7 +107,9 @@ def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
     if js.get("rt_cd") != "0":
         raise RuntimeError(f"balance error ➜ {js.get('msg1')}")
 
-    cash = float(js["output2"][0]["dnca_tot_amt"])
+    out2 = js["output2"][0]
+    # D+2 예수금(결제 반영) 우선, 없으면 예수금총액
+    cash = float(out2.get("prvs_rcdl_excc_amt") or out2.get("dnca_tot_amt") or 0)
     positions_list, equity_val = [], 0.0
     for d in js["output1"]:
         qty = int(d["hldg_qty"])
@@ -122,8 +124,12 @@ def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
             "price": price, "value": val,
             "avg": float(d["pchs_avg_pric"]),
         })
+    # 총평가금액: API 제공값(tot_evlu_amt) 우선 — T+2 이중계산 방지
+    total = float(out2.get("tot_evlu_amt") or 0)
+    if total <= 0:
+        total = cash + equity_val
     return {"cash": cash, "positions": positions_list,
-            "total_val": cash + equity_val}
+            "total_val": total}
 
 
 # ── 시장가 주문 ──────────────────────────────────────
@@ -144,7 +150,8 @@ def order_market(side: str, ticker: str, qty: int,
     res = requests.post(url, headers=kiwoom_headers(tr_id),
                         json=payload, timeout=10).json()
 
-    log_trade([dt.datetime.now().isoformat(), ticker, side, qty,
+    log_trade([dt.datetime.now(ZoneInfo("Asia/Seoul")).isoformat(),
+               ticker, side, qty,
                res.get("rt_cd"), res.get("msg1")])
 
     if res.get("rt_cd") != "0":
