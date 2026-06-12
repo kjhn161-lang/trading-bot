@@ -1,38 +1,110 @@
 """
 KIS OpenAPI 토큰 관리.
-Colab Drive 의존성 제거 → 환경변수 기반으로 전환.
-토큰은 /tmp/kis_token.yaml 에 캐시 (Railway 재시작 시 재발급).
+토큰을 구글 시트의 '_token' 워크시트에 저장해 Railway 재배포 후에도 재사용.
+(KIS는 토큰 1일 1회 발급 원칙 — 잦은 재발급 시 이용 제한 가능)
+시트 접근 실패 시 임시파일 캐시로 폴백.
 """
-import os, json, copy, time, requests, yaml
+import json, copy, tempfile, requests, yaml
 from pathlib import Path
 from datetime import datetime
-from collections import namedtuple
-from config import KIS_APP_KEY, KIS_APP_SECRET, KIS_BASE_URL
 
-import tempfile
+import gspread
+from google.oauth2.service_account import Credentials
+
+from config import KIS_APP_KEY, KIS_APP_SECRET, KIS_BASE_URL, SPREAD_ID, load_sa_info
+
 TOKEN_FILE = Path(tempfile.gettempdir()) / "kis_token.yaml"
+TOKEN_WS   = "_token"          # 시트 내 토큰 저장용 워크시트 이름
 
 _base_headers = {
     "Content-Type": "application/json",
     "Accept":       "text/plain",
     "charset":      "UTF-8",
 }
-_TRENV: tuple = tuple()
+
+_token_ws_cache = None
+_mem_token: str | None = None      # 메모리 캐시 (시트/파일 조회 최소화)
+_mem_exp:   datetime | None = None
+
+
+def _get_token_ws():
+    """'_token' 워크시트 핸들 (없으면 생성). 실패 시 None."""
+    global _token_ws_cache
+    if _token_ws_cache is not None:
+        return _token_ws_cache
+    try:
+        scopes = ["https://www.googleapis.com/auth/spreadsheets",
+                  "https://www.googleapis.com/auth/drive"]
+        creds = Credentials.from_service_account_info(load_sa_info(), scopes=scopes)
+        gc = gspread.authorize(creds)
+        sh = gc.open_by_key(SPREAD_ID)
+        try:
+            ws = sh.worksheet(TOKEN_WS)
+        except gspread.WorksheetNotFound:
+            ws = sh.add_worksheet(title=TOKEN_WS, rows=2, cols=2)
+        _token_ws_cache = ws
+        return ws
+    except Exception:
+        return None
 
 
 def _save_token(tok: str, expired: str):
-    TOKEN_FILE.write_text(
-        yaml.safe_dump({"token": tok, "valid-date": expired}),
-        encoding="utf-8"
-    )
+    global _mem_token, _mem_exp
+    _mem_token = tok
+    try:
+        _mem_exp = datetime.strptime(expired.strip(), "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        _mem_exp = None
+    ws = _get_token_ws()
+    if ws is not None:
+        try:
+            ws.update(values=[[tok, expired]], range_name="A1:B1")
+        except Exception:
+            pass
+    # 파일 캐시도 함께 (시트 장애 대비)
+    try:
+        TOKEN_FILE.write_text(
+            yaml.safe_dump({"token": tok, "valid-date": expired}),
+            encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _parse_valid(tok: str, exp_str: str) -> str | None:
+    try:
+        exp = datetime.strptime(str(exp_str).strip(), "%Y-%m-%d %H:%M:%S")
+        return tok if tok and exp > datetime.now() else None
+    except Exception:
+        return None
 
 
 def _read_token() -> str | None:
-    if not TOKEN_FILE.exists():
-        return None
-    data = yaml.safe_load(TOKEN_FILE.read_text(encoding="utf-8"))
-    exp  = datetime.strptime(str(data["valid-date"]), "%Y-%m-%d %H:%M:%S")
-    return data["token"] if exp > datetime.now() else None
+    global _mem_token, _mem_exp
+    # 0순위: 메모리 (프로세스 살아있는 동안은 시트 조회 안 함)
+    if _mem_token and _mem_exp and _mem_exp > datetime.now():
+        return _mem_token
+    # 1순위: 구글 시트
+    ws = _get_token_ws()
+    if ws is not None:
+        try:
+            row = ws.get("A1:B1")
+            if row and len(row[0]) >= 2:
+                tok = _parse_valid(row[0][0], row[0][1])
+                if tok:
+                    _mem_token = tok
+                    _mem_exp = datetime.strptime(
+                        str(row[0][1]).strip(), "%Y-%m-%d %H:%M:%S")
+                    return tok
+        except Exception:
+            pass
+    # 2순위: 임시파일
+    if TOKEN_FILE.exists():
+        try:
+            data = yaml.safe_load(TOKEN_FILE.read_text(encoding="utf-8"))
+            return _parse_valid(data.get("token", ""), data.get("valid-date", ""))
+        except Exception:
+            pass
+    return None
 
 
 def _auth():
@@ -41,40 +113,29 @@ def _auth():
         "appkey":     KIS_APP_KEY,
         "appsecret":  KIS_APP_SECRET,
     }
-    url = f"{KIS_BASE_URL}/oauth2/tokenP"
-    r   = requests.post(url, data=json.dumps(payload),
-                        headers=_base_headers, timeout=10)
+    r = requests.post(f"{KIS_BASE_URL}/oauth2/tokenP",
+                      data=json.dumps(payload),
+                      headers={"Content-Type": "application/json"},
+                      timeout=10)
     r.raise_for_status()
-    js  = r.json()
-
-    tok = js["access_token"]
-    exp = js["access_token_token_expired"]
-    _save_token(tok, exp)
-
-    nt = namedtuple("KISEnv", ["my_app", "my_sec", "my_token", "my_url"])
-    globals()["_TRENV"] = nt(
-        my_app   = KIS_APP_KEY,
-        my_sec   = KIS_APP_SECRET,
-        my_token = f"Bearer {tok}",
-        my_url   = KIS_BASE_URL,
-    )
-    _base_headers.update({
-        "authorization": f"Bearer {tok}",
-        "appkey":        KIS_APP_KEY,
-        "appsecret":     KIS_APP_SECRET,
-    })
+    js = r.json()
+    _save_token(js["access_token"], js["access_token_token_expired"])
+    return js["access_token"]
 
 
 def get_token() -> str:
     tok = _read_token()
     if tok:
         return tok
-    _auth()
-    return _read_token()
+    return _auth()
 
 
 def kiwoom_headers(tr_id: str) -> dict:
-    get_token()
     h = copy.deepcopy(_base_headers)
-    h["tr_id"] = tr_id
+    h.update({
+        "authorization": f"Bearer {get_token()}",
+        "appkey":        KIS_APP_KEY,
+        "appsecret":     KIS_APP_SECRET,
+        "tr_id":         tr_id,
+    })
     return h
