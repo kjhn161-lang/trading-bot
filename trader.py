@@ -29,8 +29,10 @@ def check_risk_exit(stop_pct: float = DEFAULT_STOP_PCT,
         alert(f"잔고 조회 실패: {e}", level="WARN")
         return
 
+    import time
     prices = {}
     for pos in bal:
+        time.sleep(0.3)   # KIS 초당 호출 제한 보호
         ticker, qty, avg = pos["ticker"], pos["qty"], pos["avg"]
         if qty == 0:
             continue
@@ -62,13 +64,19 @@ def process_order_batch(orders: list[dict] | str,
     GPT가 반환한 주문 리스트를 실행.
     max_pct: 종목당 포트폴리오 최대 비율
     """
+    import time
+
     if isinstance(orders, str):
         orders = json.loads(orders)
 
-    port_total   = get_portfolio_value()
+    # 잔고는 배치 시작 시 1회만 조회 (KIS 초당 호출 제한 보호)
+    snap         = get_portfolio_snapshot()
+    port_total   = snap["total_val"]
+    pos_val      = {p["ticker"]: p["value"] for p in snap["positions"]}
     pending_val  = defaultdict(float)
 
     for od in orders:
+        time.sleep(0.5)   # KIS 초당 거래건수 제한 보호
         side   = od.get("side", "").lower()
         ticker = od.get("ticker", "")
         qty    = int(od.get("qty", 0))
@@ -82,7 +90,7 @@ def process_order_batch(orders: list[dict] | str,
             continue
 
         # 매수 한도 체크
-        cur_val   = get_position_value(ticker)
+        cur_val   = pos_val.get(ticker, 0.0)
         allow_max = port_total * max_pct
         price     = get_price(ticker)
         need_val  = qty * price
