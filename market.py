@@ -84,6 +84,7 @@ def get_balance(account: str = KIS_ACCOUNT,
         raise RuntimeError(f"balance error ➜ {js.get('msg1')}")
     return [
         {"ticker": d["pdno"].strip(),
+         "name":   d.get("prdt_name", "").strip(),
          "qty":    int(d["hldg_qty"]),
          "avg":    float(d["pchs_avg_pric"])}
         for d in js["output1"]

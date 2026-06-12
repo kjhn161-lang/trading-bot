@@ -119,20 +119,26 @@ def update_portfolio_sheet(bal: list[dict], prices: dict):
         port_ws = gc.open_by_key(SPREAD_ID).add_worksheet(
             title="Portfolio", rows=1000, cols=20)
 
+    # 이전 데이터 잔재가 남지 않도록 항상 전체 클리어 후 다시 쓴다
+    port_ws.batch_clear(["A1:Z100"])
+
     if not bal:
         port_ws.update(values=[["보유종목이 없습니다"]], range_name="A1")
         return
 
-    rows = [["Ticker", "Qty", "AvgPrice", "CurPrice", "PnL(%)"]]
+    rows = [["Ticker", "Name", "Qty", "AvgPrice", "CurPrice", "PnL(%)"]]
     for r in bal:
+        if r["qty"] == 0:
+            continue
         cur = prices.get(r["ticker"], r["avg"])
-        pnl = (cur / r["avg"] - 1) * 100
-        rows.append([r["ticker"], r["qty"], r["avg"], cur, round(pnl, 2)])
+        pnl = (cur / r["avg"] - 1) * 100 if r["avg"] else 0
+        rows.append([r["ticker"], r.get("name", ""),
+                     r["qty"], r["avg"], cur, round(pnl, 2)])
 
-    rng = f"A1:E{len(rows)}"
-    port_ws.batch_clear([rng])
-    port_ws.update(values=rows, range_name=rng, value_input_option="USER_ENTERED")
-    port_ws.format("A1:E1", {
+    rng = f"A1:F{len(rows)}"
+    # RAW: 티커 '000660' 이 숫자 660 으로 변환되지 않게
+    port_ws.update(values=rows, range_name=rng, value_input_option="RAW")
+    port_ws.format("A1:F1", {
         "backgroundColor": {"red": 0.9, "green": 0.9, "blue": 0.9},
         "textFormat": {"bold": True},
     })
