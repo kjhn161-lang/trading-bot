@@ -31,9 +31,23 @@ def get_minute_candle(ticker: str,
         "FID_PW_DATA_INCU_YN":    "N",
         "FID_ETC_CLS_CODE":       "",
     }
-    r = requests.get(url, headers=kiwoom_headers("FHKST03010200", ),
-                     params=params, timeout=10)
-    r.raise_for_status()
+    # KIS 서버 간헐 5xx 대비 최대 3회 재시도
+    import time as _time
+    last_err = None
+    for attempt in range(3):
+        try:
+            r = requests.get(url, headers=kiwoom_headers("FHKST03010200"),
+                             params=params, timeout=10)
+            if r.status_code >= 500:
+                raise requests.HTTPError(f"{r.status_code} Server Error")
+            r.raise_for_status()
+            break
+        except (requests.HTTPError, requests.RequestException) as e:
+            last_err = e
+            if attempt < 2:
+                _time.sleep(1)
+    else:
+        raise last_err
     js = r.json()
     if js.get("rt_cd") != "0" or not js.get("output2"):
         raise ValueError(f"{ticker} 분봉 없음 | {js.get('msg1')}")
