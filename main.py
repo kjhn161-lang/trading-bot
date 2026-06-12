@@ -26,6 +26,7 @@ from trader import check_risk_exit, process_order_batch
 from discovery import discover_pool, morning_briefing
 from notify import send_telegram
 from report import closing_briefing
+from webhook import start_webhook_server, tv_signals
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -38,6 +39,7 @@ last_pool_refresh = dt.datetime.min.replace(tzinfo=tz)
 POOL_REFRESH_MIN  = 30   # 종목 pool 재탐색 주기(분)
 last_briefing_date: dt.date | None = None   # 아침 브리핑 발송일
 last_close_report_date: dt.date | None = None   # 마감 브리핑 발송일
+tv_watch: dict[str, str] = {}   # TV 신호로 추가된 종목 {ticker: note} (당일 유지)
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -68,6 +70,7 @@ def run_trading_loop():
         last_briefing_date, last_close_report_date
 
     print("[✓] 트레이딩 루프 시작")
+    start_webhook_server()
     err_cnt = 0
 
     while True:
@@ -93,6 +96,7 @@ def run_trading_loop():
             HIST_BUF.clear()
             candle_cache.clear()
             last_time.clear()
+            tv_watch.clear()
             signal_rows = []
             time.sleep(600)
             continue
@@ -124,6 +128,16 @@ def run_trading_loop():
                 alert(f"종목 pool 갱신: {pool}", level="INFO")
             else:
                 pool = manual_pool or list(candle_cache.keys())
+
+            # ③-0 TradingView 신호 소비 → pool 에 추가
+            while tv_signals:
+                sig = tv_signals.popleft()
+                tv_watch[sig["ticker"]] = sig.get("note", "")
+                alert(f"TV 신호: {sig['action']} {sig['ticker']} {sig['note']}",
+                      level="INFO")
+            for tk in tv_watch:
+                if tk not in pool:
+                    pool.append(tk)
             print(f"-- Pool: {pool}")
 
             # ③-1 장 시작 전 아침 브리핑 (텔레그램, 하루 1회)
@@ -190,7 +204,12 @@ def run_trading_loop():
                     {tk: list(HIST_BUF[tk]) for tk in pool},
                     ensure_ascii=False)
                 guidelines  = [c[0] for c in param_ws.get("D7:D") if c]
-                news_prompt = ""   # 뉴스는 discovery.py 에서 담당
+                # TV 신호 발생 종목을 GPT 컨텍스트로 전달
+                news_prompt = ""
+                if tv_watch:
+                    news_prompt = ("트레이딩뷰 지표 신호가 발생한 종목(주목 필요): "
+                                   + ", ".join(f"{t}({n})" if n else t
+                                               for t, n in tv_watch.items()))
 
                 prompt = _build_gpt_prompt(price_json, news_prompt, guidelines)
 

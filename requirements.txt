@@ -6,4 +6,5 @@ gspread==6.1.2
 google-auth==2.34.0
 beautifulsoup4==4.12.3
 python-dotenv==1.0.1
+flask==3.0.3
 PyYAML==6.0.2
