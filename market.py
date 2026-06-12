@@ -2,6 +2,7 @@
 KIS API 시세·잔고·주문 함수 모음.
 """
 import datetime as dt
+from zoneinfo import ZoneInfo
 import requests
 import pandas as pd
 from config import KIS_BASE_URL, KIS_ACCOUNT, KIS_AC_CODE
@@ -25,8 +26,8 @@ def get_minute_candle(ticker: str,
     params = {
         "FID_COND_MRKT_DIV_CODE": "J",
         "FID_INPUT_ISCD":         ticker,
-        # 현재 시각 기준 과거 분봉 조회 (000000은 데이터 없음)
-        "FID_INPUT_HOUR_1":       dt.datetime.now().strftime("%H%M%S"),
+        # 한국시간 현재 시각 기준 과거 분봉 조회 (서버는 UTC라 now()를 쓰면 장전 시각이 됨)
+        "FID_INPUT_HOUR_1":       dt.datetime.now(ZoneInfo("Asia/Seoul")).strftime("%H%M%S"),
         "FID_PW_DATA_INCU_YN":    "N",
         "FID_ETC_CLS_CODE":       "",
     }
