@@ -21,11 +21,13 @@ from sheets import (
     update_signal_sheet, update_portfolio_sheet,
 )
 from market import get_price, get_minute_candle, get_balance
+from market_us import (get_price_us, get_minute_candle_us, get_balance_us,
+                       order_us, is_us_market_open, US_MAX_USD)
 from indicators import add_indicators, latest_record, signal_row, safe_num
 from trader import check_risk_exit, process_order_batch
 from discovery import discover_pool, morning_briefing
 from notify import send_telegram
-from report import closing_briefing
+from report import closing_briefing, us_closing_briefing
 from webhook import start_webhook_server, tv_signals
 
 # ── 전역 상태 ────────────────────────────────────────
@@ -40,6 +42,13 @@ POOL_REFRESH_MIN  = 30   # 종목 pool 재탐색 주기(분)
 last_briefing_date: dt.date | None = None   # 아침 브리핑 발송일
 last_close_report_date: dt.date | None = None   # 마감 브리핑 발송일
 tv_watch: dict[str, str] = {}   # TV 신호로 추가된 종목 {ticker: note} (당일 유지)
+
+# ── 미국장 상태 ──────────────────────────────────────
+us_cache: dict[str, pd.DataFrame] = {}
+US_HIST = defaultdict(lambda: deque(maxlen=50))
+us_signal_min = (-1, -1)
+us_close_report_date: dt.date | None = None
+tv_watch_us: dict[str, str] = {}
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -65,6 +74,119 @@ def _build_gpt_prompt(price_json: str, news_prompt: str,
 """
 
 
+def check_risk_exit_us(stop_pct: float, tp_pct: float):
+    """미국 보유종목 손절·익절."""
+    try:
+        bal = get_balance_us()
+    except Exception as e:
+        alert(f"US 잔고 조회 실패: {e}", level="WARN")
+        return
+    for p in bal["positions"]:
+        if p["avg"] <= 0 or p["price"] <= 0:
+            continue
+        pnl = (p["price"] / p["avg"] - 1) * 100
+        if pnl <= stop_pct or pnl >= tp_pct:
+            tag = "손절" if pnl <= stop_pct else "익절"
+            alert(f"🇺🇸 {p['ticker']} {tag} → 전량 매도 ({pnl:.2f}%)",
+                  critical=True)
+            order_us("sell", p["ticker"], p["qty"], p["price"])
+        time.sleep(0.5)
+
+
+def run_us_cycle(now: dt.datetime, stop_pct: float, tp_pct: float):
+    """미국장 1분 사이클: 지표 수집 → 5분마다 GPT 판단·주문."""
+    global us_signal_min
+
+    check_risk_exit_us(stop_pct, tp_pct)
+
+    pool = [c[0].strip().upper() for c in param_ws.get("C6:C") if c and c[0].strip()]
+    for tk in tv_watch_us:
+        if tk not in pool:
+            pool.append(tk)
+    if not pool:
+        return
+    print(f"-- US Pool: {pool}")
+
+    for sym in pool:
+        try:
+            df = get_minute_candle_us(sym)
+            us_cache[sym] = df
+        except Exception as e:
+            alert(f"US {sym} 분봉 실패: {e}", level="WARN")
+            df = us_cache.get(sym, pd.DataFrame())
+            if df.empty:
+                continue
+        if len(df) < MIN_CANDLE_LEN:
+            continue
+        df = add_indicators(df)
+        US_HIST[sym].append(latest_record(sym, df))
+
+    current_stamp = (now.hour, now.minute)
+    if now.minute % 5 != 0 or current_stamp == us_signal_min:
+        return
+    us_signal_min = current_stamp
+
+    price_json = json.dumps({s: list(US_HIST[s]) for s in pool},
+                            ensure_ascii=False)
+    guidelines = [c[0] for c in param_ws.get("D7:D") if c]
+    tv_note = ""
+    if tv_watch_us:
+        tv_note = ("트레이딩뷰 신호 발생 종목: "
+                   + ", ".join(f"{t}({n})" if n else t
+                               for t, n in tv_watch_us.items()))
+    prompt = _build_gpt_prompt(price_json, tv_note, guidelines) + \
+        "\n지금은 미국 주식 시장이다. ticker 는 TSLA 같은 미국 심볼로 답해."
+
+    chat = client.chat.completions.create(
+        model=OPENAI_MODEL,
+        messages=[{"role": "user", "content": prompt}])
+    raw = (chat.choices[0].message.content or "").strip()
+    gpt_text = re.sub(r"```[^\n]*\n|\n```", "", raw).strip()
+    try:
+        orders = json.loads(gpt_text)
+    except Exception:
+        try:
+            orders = ast.literal_eval(gpt_text)
+        except Exception:
+            orders = []
+    if not orders:
+        alert("US 관망 – 주문 없음", level="INFO")
+        return
+
+    bal = {}
+    try:
+        bal = {p["ticker"]: p for p in get_balance_us()["positions"]}
+    except Exception:
+        pass
+
+    for od in orders:
+        time.sleep(0.5)
+        side = od.get("side", "").lower()
+        sym  = str(od.get("ticker", "")).upper()
+        qty  = int(od.get("qty", 0))
+        if side not in ("buy", "sell") or not sym or qty <= 0:
+            continue
+        try:
+            price = get_price_us(sym)
+        except Exception as e:
+            alert(f"US {sym} 시세 실패: {e}", level="WARN")
+            continue
+        if side == "sell":
+            held = bal.get(sym, {}).get("qty", 0)
+            if held <= 0:
+                alert(f"US {sym} 미보유 → 매도 스킵", level="INFO")
+                continue
+            order_us("sell", sym, min(qty, held), price)
+        else:
+            # 1회 매수 상한 (US_MAX_USD)
+            max_qty = int(US_MAX_USD // price)
+            if max_qty <= 0:
+                alert(f"US {sym} 1주 가격(${price:.2f})이 한도 초과 → 스킵",
+                      level="INFO")
+                continue
+            order_us("buy", sym, min(qty, max_qty), price)
+
+
 def run_trading_loop():
     global signal_rows, last_signal_min, last_pool_refresh, \
         last_briefing_date, last_close_report_date
@@ -77,28 +199,65 @@ def run_trading_loop():
         now = dt.datetime.now(tz)
         print(now.strftime("%Y-%m-%d %H:%M:%S"), "weekday:", now.weekday())
 
-        # 주말·장외 시간 스킵
-        if now.weekday() >= 5:
-            time.sleep(60); continue
-        if now.time() < dt.time(8, 20):
-            time.sleep(30); continue
-        if now.time() >= dt.time(15, 30):
-            # 장 마감 손익 브리핑 (하루 1회, 평일만)
-            if last_close_report_date != now.date() and now.weekday() < 5:
+        # TradingView 신호 소비 (KR/US 분리) — 장 구분 없이 항상 처리
+        while tv_signals:
+            sig = tv_signals.popleft()
+            if sig.get("market") == "US":
+                tv_watch_us[sig["ticker"]] = sig.get("note", "")
+            else:
+                tv_watch[sig["ticker"]] = sig.get("note", "")
+            try:
+                alert(f"TV 신호: {sig['action']} {sig['ticker']} {sig['note']}",
+                      level="INFO")
+            except Exception:
+                pass
+
+        kr_session = (now.weekday() < 5
+                      and dt.time(8, 20) <= now.time() < dt.time(15, 30))
+
+        if not kr_session:
+            # ── 한국장 마감 브리핑 (평일 15:30 이후 1회) ──
+            if (now.weekday() < 5 and now.time() >= dt.time(15, 30)
+                    and last_close_report_date != now.date()):
                 last_close_report_date = now.date()
                 try:
                     if send_telegram(closing_briefing()):
                         alert("마감 브리핑 텔레그램 발송 완료", level="INFO")
                 except Exception as e:
                     alert(f"마감 브리핑 오류: {e}", level="WARN")
-                # Railway에서 프로세스를 죽이지 않고 다음날 장까지 대기
-                alert("장 마감 → 다음 영업일까지 대기", level="INFO")
-            HIST_BUF.clear()
-            candle_cache.clear()
-            last_time.clear()
-            tv_watch.clear()
-            signal_rows = []
-            time.sleep(600)
+                HIST_BUF.clear()
+                candle_cache.clear()
+                last_time.clear()
+                tv_watch.clear()
+                signal_rows = []
+
+            # ── 미국장 사이클 ──
+            if is_us_market_open(now):
+                try:
+                    P = load_params(param_ws)
+                    run_us_cycle(now,
+                                 float(P.get("STOP_PCT", DEFAULT_STOP_PCT)),
+                                 float(P.get("TAKE_PCT", DEFAULT_TAKE_PCT)))
+                except Exception as e:
+                    alert(f"US 루프 오류: {e}", level="ERROR")
+                time.sleep(LOOP_INTERVAL_SEC)
+                continue
+
+            # ── 미국장 마감 브리핑 (KST 새벽, 1회) ──
+            if (dt.time(5, 0) <= now.time() < dt.time(8, 20)
+                    and now.weekday() in (1, 2, 3, 4, 5)   # 화~토 새벽
+                    and us_close_report_date != now.date()):
+                globals()["us_close_report_date"] = now.date()
+                try:
+                    if send_telegram(us_closing_briefing()):
+                        alert("US 마감 브리핑 발송 완료", level="INFO")
+                except Exception as e:
+                    alert(f"US 마감 브리핑 오류: {e}", level="WARN")
+                US_HIST.clear()
+                us_cache.clear()
+                tv_watch_us.clear()
+
+            time.sleep(120)
             continue
 
         # 장 시작 전 히스토리 리셋
@@ -129,12 +288,6 @@ def run_trading_loop():
             else:
                 pool = manual_pool or list(candle_cache.keys())
 
-            # ③-0 TradingView 신호 소비 → pool 에 추가
-            while tv_signals:
-                sig = tv_signals.popleft()
-                tv_watch[sig["ticker"]] = sig.get("note", "")
-                alert(f"TV 신호: {sig['action']} {sig['ticker']} {sig['note']}",
-                      level="INFO")
             for tk in tv_watch:
                 if tk not in pool:
                     pool.append(tk)

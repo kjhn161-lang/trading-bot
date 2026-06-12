@@ -31,17 +31,20 @@ def webhook():
     if not WEBHOOK_SECRET or data.get("secret") != WEBHOOK_SECRET:
         return jsonify({"error": "unauthorized"}), 403
 
-    ticker = str(data.get("ticker", "")).strip()
-    # KRX:005930 형태로 와도 코드만 추출
+    ticker = str(data.get("ticker", "")).strip().upper()
+    # KRX:005930 / NASDAQ:TSLA 형태로 와도 심볼만 추출
     if ":" in ticker:
         ticker = ticker.split(":")[-1]
-    if not (ticker.isdigit() and len(ticker) == 6):
+    is_kr = ticker.isdigit() and len(ticker) == 6
+    is_us = ticker.isalpha() and 1 <= len(ticker) <= 5
+    if not (is_kr or is_us):
         return jsonify({"error": f"invalid ticker: {ticker}"}), 400
 
     sig = {
         "time":   dt.datetime.now(ZoneInfo("Asia/Seoul")).strftime("%H:%M:%S"),
         "action": str(data.get("action", "WATCH")).upper(),
         "ticker": ticker,
+        "market": "KR" if is_kr else "US",
         "note":   str(data.get("note", ""))[:200],
     }
     tv_signals.append(sig)
