@@ -128,9 +128,9 @@ def discover_pool(current_pool: list[str],
     except Exception:
         picks = []
 
-    # 기존 pool 과 합산, 중복 제거, 최대 max_picks
-    combined = list(dict.fromkeys(picks + current_pool))
-    return combined[:max_picks]
+    # 시트 수동 종목 우선, GPT 추천은 남는 자리에 추가
+    combined = list(dict.fromkeys(current_pool + picks))
+    return combined[:max(max_picks, len(current_pool))]
 
 
 # ── 6. 아침 브리핑 (텔레그램용) ──────────────────────
