@@ -165,6 +165,8 @@ def morning_briefing(pool: list[str]) -> str:
 4️⃣ 오늘 주의할 점 한 줄
 
 마크다운 기호(#, *) 없이 일반 텍스트와 이모지만 사용해.
+종목을 언급할 때는 반드시 "종목명(코드)" 형식으로 써. 예: 삼성전자(005930).
+종목명은 데이터의 name 필드에 있어. name이 없고 네가 확실히 아는 종목이 아니면 코드만 쓰되 "(이름 미확인)"을 붙여.
 """
     try:
         resp = client.chat.completions.create(

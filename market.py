@@ -141,8 +141,8 @@ def order_market(side: str, ticker: str, qty: int,
 
 
 # ── 거래량 상위 종목 스크리닝 (종목 탐색용) ────────────
-def get_volume_leaders(market: str = "J", top_n: int = 20) -> list[str]:
-    """거래량 상위 종목 티커 반환. market='J'(코스피) 'Q'(코스닥)"""
+def get_volume_leaders(market: str = "J", top_n: int = 20) -> list[dict]:
+    """거래량 상위 종목 [{'ticker','name'}] 반환. market='J'(코스피) 'Q'(코스닥)"""
     url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/volume-rank"
     params = {
         "FID_COND_MRKT_DIV_CODE": market,
@@ -163,4 +163,6 @@ def get_volume_leaders(market: str = "J", top_n: int = 20) -> list[str]:
     js = r.json()
     if js.get("rt_cd") != "0":
         return []
-    return [d["stck_shrn_iscd"] for d in js.get("output", [])[:top_n]]
+    return [{"ticker": d["stck_shrn_iscd"],
+             "name": d.get("hts_kor_isnm", "").strip()}
+            for d in js.get("output", [])[:top_n]]
