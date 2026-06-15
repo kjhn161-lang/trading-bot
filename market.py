@@ -66,6 +66,39 @@ def get_minute_candle(ticker: str,
             .set_index("datetime").sort_index())
 
 
+# ── 일봉 (스윙용) ────────────────────────────────────
+def get_daily_candle(ticker: str, days: int = 100) -> pd.DataFrame:
+    """최근 일봉 조회 (스윙 트레이딩용)."""
+    end = dt.datetime.now(ZoneInfo("Asia/Seoul"))
+    start = end - dt.timedelta(days=days * 2 + 10)   # 휴장일 감안 여유
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
+    params = {
+        "FID_COND_MRKT_DIV_CODE": "J",
+        "FID_INPUT_ISCD":         ticker,
+        "FID_INPUT_DATE_1":       start.strftime("%Y%m%d"),
+        "FID_INPUT_DATE_2":       end.strftime("%Y%m%d"),
+        "FID_PERIOD_DIV_CODE":    "D",      # D=일 W=주 M=월
+        "FID_ORG_ADJ_PRC":        "0",      # 0=수정주가
+    }
+    r = requests.get(url, headers=kiwoom_headers("FHKST03010100"),
+                     params=params, timeout=10)
+    r.raise_for_status()
+    js = r.json()
+    if js.get("rt_cd") != "0" or not js.get("output2"):
+        raise ValueError(f"{ticker} 일봉 없음 | {js.get('msg1')}")
+    df = pd.DataFrame([d for d in js["output2"] if d.get("stck_clpr")])
+    df[["stck_oprc", "stck_hgpr", "stck_lwpr", "stck_clpr"]] = \
+        df[["stck_oprc", "stck_hgpr", "stck_lwpr", "stck_clpr"]].astype(float)
+    df["datetime"] = pd.to_datetime(df["stck_bsop_date"], format="%Y%m%d")
+    df = df.rename(columns={
+        "stck_oprc": "open", "stck_hgpr": "high",
+        "stck_lwpr": "low", "stck_clpr": "close",
+        "acml_vol": "volume",
+    })
+    return (df[["datetime", "open", "high", "low", "close", "volume"]]
+            .set_index("datetime").sort_index().tail(days))
+
+
 # ── 잔고 조회 ────────────────────────────────────────
 def get_balance(account: str = KIS_ACCOUNT,
                 code: str = KIS_AC_CODE) -> list[dict]:

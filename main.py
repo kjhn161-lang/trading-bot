@@ -29,6 +29,7 @@ from discovery import discover_pool, morning_briefing
 from notify import send_telegram
 from report import closing_briefing, us_closing_briefing
 from webhook import start_webhook_server, tv_signals
+from swing import run_swing_cycle
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -49,6 +50,7 @@ US_HIST = defaultdict(lambda: deque(maxlen=50))
 us_signal_min = (-1, -1)
 us_close_report_date: dt.date | None = None
 tv_watch_us: dict[str, str] = {}
+last_swing_date: dt.date | None = None   # 스윙 사이클 실행일
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -189,7 +191,7 @@ def run_us_cycle(now: dt.datetime, stop_pct: float, tp_pct: float):
 
 def run_trading_loop():
     global signal_rows, last_signal_min, last_pool_refresh, \
-        last_briefing_date, last_close_report_date
+        last_briefing_date, last_close_report_date, last_swing_date
 
     print("[✓] 트레이딩 루프 시작")
     start_webhook_server()
@@ -274,7 +276,16 @@ def run_trading_loop():
             max_pct  = float(P.get("MAX_POS_PCT", DEFAULT_MAX_PCT * 100)) / 100
             print(f"-- STOP {stop_pct}%  TP {tp_pct}%  MAX {max_pct*100:.0f}%")
 
-            # ② 손절·익절 검사
+            # ②-0 스윙 사이클 (하루 1회, 장 초반 09:10 이후)
+            if (last_swing_date != now.date()
+                    and now.time() >= dt.time(9, 10)):
+                last_swing_date = now.date()
+                try:
+                    run_swing_cycle(param_ws)
+                except Exception as e:
+                    alert(f"[스윙] 사이클 오류: {e}", level="ERROR")
+
+            # ② 손절·익절 검사 (단타)
             check_risk_exit(stop_pct, tp_pct)
 
             # ③ 종목 pool (Param 시트 B6:B + 자동 탐색)
