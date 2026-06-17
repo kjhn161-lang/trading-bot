@@ -6,7 +6,16 @@ KIS OpenAPI 토큰 관리.
 """
 import json, copy, tempfile, requests, yaml
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")   # KIS 만료시각은 KST 기준
+# 실제 만료 30분 전부터 미리 재발급 (시계 오차·경계 안전)
+_MARGIN = timedelta(minutes=30)
+
+
+def _now_kst() -> datetime:
+    return datetime.now(KST)
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -52,7 +61,8 @@ def _save_token(tok: str, expired: str):
     global _mem_token, _mem_exp
     _mem_token = tok
     try:
-        _mem_exp = datetime.strptime(expired.strip(), "%Y-%m-%d %H:%M:%S")
+        _mem_exp = datetime.strptime(expired.strip(),
+                                     "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
     except Exception:
         _mem_exp = None
     ws = _get_token_ws()
@@ -72,8 +82,9 @@ def _save_token(tok: str, expired: str):
 
 def _parse_valid(tok: str, exp_str: str) -> str | None:
     try:
-        exp = datetime.strptime(str(exp_str).strip(), "%Y-%m-%d %H:%M:%S")
-        return tok if tok and exp > datetime.now() else None
+        exp = datetime.strptime(str(exp_str).strip(),
+                                "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+        return tok if tok and exp - _MARGIN > _now_kst() else None
     except Exception:
         return None
 
@@ -81,7 +92,7 @@ def _parse_valid(tok: str, exp_str: str) -> str | None:
 def _read_token() -> str | None:
     global _mem_token, _mem_exp
     # 0순위: 메모리 (프로세스 살아있는 동안은 시트 조회 안 함)
-    if _mem_token and _mem_exp and _mem_exp > datetime.now():
+    if _mem_token and _mem_exp and _mem_exp - _MARGIN > _now_kst():
         return _mem_token
     # 1순위: 구글 시트
     ws = _get_token_ws()
@@ -93,7 +104,8 @@ def _read_token() -> str | None:
                 if tok:
                     _mem_token = tok
                     _mem_exp = datetime.strptime(
-                        str(row[0][1]).strip(), "%Y-%m-%d %H:%M:%S")
+                        str(row[0][1]).strip(),
+                        "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
                     return tok
         except Exception:
             pass
