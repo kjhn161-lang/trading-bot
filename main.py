@@ -317,6 +317,12 @@ def run_trading_loop():
                 except Exception as e:
                     alert(f"아침 브리핑 오류: {e}", level="WARN")
 
+            # 장 시작(09:00) 전에는 분봉이 없으므로 종목 처리 스킵 (소음 방지)
+            if now.time() < dt.time(9, 0):
+                print("--- 개장 전 대기 ---")
+                time.sleep(LOOP_INTERVAL_SEC)
+                continue
+
             # ④ 종목별 분봉 + 지표
             gpt_payload   = []
             for ticker in pool:

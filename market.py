@@ -2,9 +2,28 @@
 KIS API 시세·잔고·주문 함수 모음.
 """
 import datetime as dt
+import time
 from zoneinfo import ZoneInfo
 import requests
 import pandas as pd
+
+
+def _get_with_retry(url, tr_id, params, timeout=10, tries=4):
+    """KIS 조회 GET — '초당 거래건수 초과' 등 일시 오류 시 backoff 재시도."""
+    last = {}
+    for i in range(tries):
+        try:
+            last = requests.get(url, headers=kiwoom_headers(tr_id),
+                                params=params, timeout=timeout).json()
+        except Exception:
+            time.sleep(0.7 * (i + 1)); continue
+        if last.get("rt_cd") == "0":
+            return last
+        msg = last.get("msg1", "")
+        if "초당" in msg or "거래건수" in msg:   # rate limit → 대기 후 재시도
+            time.sleep(0.7 * (i + 1)); continue
+        return last   # 다른 오류는 즉시 반환
+    return last
 from config import KIS_BASE_URL, KIS_ACCOUNT, KIS_AC_CODE
 from kis_auth import kiwoom_headers
 
@@ -111,8 +130,7 @@ def get_balance(account: str = KIS_ACCOUNT,
         "FNCG_AMT_AUTO_RDPT_YN": "N",
         "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
     }
-    js = requests.get(url, headers=kiwoom_headers("TTTC8434R"),
-                      params=params, timeout=10).json()
+    js = _get_with_retry(url, "TTTC8434R", params)
     if js.get("rt_cd") != "0":
         raise RuntimeError(f"balance error ➜ {js.get('msg1')}")
     return [
@@ -135,8 +153,7 @@ def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
         "FNCG_AMT_AUTO_RDPT_YN": "N",
         "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
     }
-    js = requests.get(url, headers=kiwoom_headers("TTTC8434R"),
-                      params=params, timeout=10).json()
+    js = _get_with_retry(url, "TTTC8434R", params)
     if js.get("rt_cd") != "0":
         raise RuntimeError(f"balance error ➜ {js.get('msg1')}")
 
