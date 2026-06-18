@@ -85,6 +85,30 @@ def get_minute_candle(ticker: str,
             .set_index("datetime").sort_index())
 
 
+# ── 종목명 조회 (네이버, 캐시) ───────────────────────
+_name_cache: dict[str, str] = {}
+
+
+def get_stock_name(code: str) -> str:
+    """6자리 코드 → 종목명. 실패 시 코드 그대로 반환."""
+    code = str(code).strip()
+    if code in _name_cache:
+        return _name_cache[code]
+    try:
+        r = requests.get(f"https://m.stock.naver.com/api/stock/{code}/basic",
+                         headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        name = (r.json() or {}).get("stockName") or code
+    except Exception:
+        name = code
+    _name_cache[code] = name
+    return name
+
+
+def get_stock_names(codes) -> dict:
+    """여러 코드 → {code: name} (캐시 우선)."""
+    return {c: get_stock_name(c) for c in codes}
+
+
 # ── 일봉 (스윙용) ────────────────────────────────────
 def get_daily_candle(ticker: str, days: int = 100) -> pd.DataFrame:
     """최근 일봉 조회 (스윙 트레이딩용)."""

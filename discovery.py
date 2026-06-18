@@ -11,7 +11,7 @@ import requests
 from bs4 import BeautifulSoup
 from openai import OpenAI
 from config import OPENAI_API_KEY, OPENAI_MODEL
-from market import get_volume_leaders
+from market import get_volume_leaders, get_stock_names
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -148,7 +148,8 @@ def morning_briefing(pool: list[str]) -> str:
         "volume_leaders_tickers": vol_lead,
         "naver_search_top": discussion,
         "twitter_snippets": tweets,
-        "today_trading_pool": pool,
+        "today_trading_pool": [{"ticker": c, "name": n}
+                               for c, n in get_stock_names(pool).items()],
     }, ensure_ascii=False)
 
     prompt = f"""
