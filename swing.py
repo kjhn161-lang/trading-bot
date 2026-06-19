@@ -15,7 +15,7 @@ from config import OPENAI_API_KEY, OPENAI_MODEL, SPREAD_ID
 from market import get_price, get_daily_candle, get_portfolio_snapshot, order_market
 from indicators import add_indicators, latest_record
 from fundamentals import fundamentals_summary
-from sheets import gc, alert, open_sheet
+from sheets import alert, _get_or_create_ws, _retry
 
 from openai import OpenAI
 _client = OpenAI(api_key=OPENAI_API_KEY)
@@ -28,29 +28,42 @@ BOOK_WS = "SwingBook"
 BOOK_HEADER = ["Ticker", "Name", "Qty", "Entry", "EntryDate", "Note"]
 
 
+_book_ready = False
+
+
 def _book_ws():
-    sh = gc.open_by_key(SPREAD_ID)
-    try:
-        ws = sh.worksheet(BOOK_WS)
-    except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=BOOK_WS, rows=200, cols=len(BOOK_HEADER))
-        ws.update(values=[BOOK_HEADER], range_name="A1")
-        ws.freeze(rows=1)
+    global _book_ready
+    ws = _get_or_create_ws(BOOK_WS, rows=200, cols=len(BOOK_HEADER))
+    if not _book_ready:
+        _retry(ws.update, values=[BOOK_HEADER], range_name="A1")
+        _retry(ws.freeze, rows=1)
+        _book_ready = True
     return ws
 
 
+# read_book 캐시 (분당 호출 줄이기 — 단타 risk-exit가 매분 호출)
+_book_cache = None
+_book_cache_ts = 0.0
+
+
 def read_book() -> list[dict]:
-    """현재 스윙 보유 목록."""
+    """현재 스윙 보유 목록 (30초 캐시)."""
+    global _book_cache, _book_cache_ts
+    import time as _t
+    if _book_cache is not None and _t.time() - _book_cache_ts < 30:
+        return _book_cache
     try:
-        rows = _book_ws().get_all_values()[1:]
+        rows = _retry(_book_ws().get_all_values)[1:]
     except Exception:
-        return []
+        return _book_cache or []
     book = []
     for r in rows:
         if len(r) >= 5 and r[0].strip():
             book.append({"ticker": r[0].strip(), "name": r[1],
                          "qty": int(r[2] or 0), "entry": float(r[3] or 0),
                          "date": r[4], "note": r[5] if len(r) > 5 else ""})
+    _book_cache = book
+    _book_cache_ts = _t.time()
     return book
 
 
@@ -60,13 +73,17 @@ def get_swing_tickers() -> set:
 
 
 def _write_book(book: list[dict]):
+    global _book_cache, _book_cache_ts
     ws = _book_ws()
-    ws.batch_clear(["A2:F200"])
+    _retry(ws.batch_clear, ["A2:F200"])
     if book:
         rows = [[b["ticker"], b["name"], b["qty"], b["entry"],
                  b["date"], b.get("note", "")] for b in book]
-        ws.update(values=rows, range_name=f"A2:F{1+len(rows)}",
-                  value_input_option="RAW")
+        _retry(ws.update, values=rows, range_name=f"A2:F{1+len(rows)}",
+               value_input_option="RAW")
+    import time as _t
+    _book_cache = book
+    _book_cache_ts = _t.time()
 
 
 def _add_to_book(ticker, name, qty, entry, note):

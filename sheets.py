@@ -2,8 +2,9 @@
 Google Sheets 연동.
 service_account.json 을 파일 대신 환경변수(GOOGLE_SA_JSON)에서 로드.
 """
-import json, datetime as dt
+import json, time, datetime as dt
 import gspread
+from gspread.exceptions import APIError
 from google.oauth2.service_account import Credentials
 from zoneinfo import ZoneInfo
 from config import SPREAD_ID, load_sa_info
@@ -20,50 +21,85 @@ def _build_gc():
 gc = _build_gc()
 
 
+def _retry(fn, *a, **k):
+    """구글 시트 API 호출 — 429(분당 한도 초과) 시 backoff 재시도."""
+    for i in range(5):
+        try:
+            return fn(*a, **k)
+        except APIError as e:
+            if "429" in str(e) or "Quota" in str(e):
+                time.sleep(2 * (i + 1))
+                continue
+            raise
+    return fn(*a, **k)
+
+
+# ── 핸들 캐싱 (open_by_key·worksheet 메타데이터 읽기 최소화) ──
+_sh = None
+_ws_cache: dict[str, gspread.Worksheet] = {}
+
+
+def _spreadsheet():
+    global _sh
+    if _sh is None:
+        _sh = _retry(gc.open_by_key, SPREAD_ID)
+    return _sh
+
+
 def open_sheet(title: str) -> gspread.Worksheet:
-    return gc.open_by_key(SPREAD_ID).worksheet(title)
+    if title not in _ws_cache:
+        _ws_cache[title] = _retry(_spreadsheet().worksheet, title)
+    return _ws_cache[title]
+
+
+def _get_or_create_ws(title: str, rows: int = 1000, cols: int = 10):
+    try:
+        return open_sheet(title)
+    except gspread.WorksheetNotFound:
+        ws = _retry(_spreadsheet().add_worksheet, title=title, rows=rows, cols=cols)
+        _ws_cache[title] = ws
+        return ws
 
 
 # ── 오늘 날짜 거래 로그 시트 ────────────────────────
 def today_ws() -> gspread.Worksheet:
-    date_str = dt.date.today().isoformat()
-    try:
-        return open_sheet(date_str)
-    except gspread.WorksheetNotFound:
-        return gc.open_by_key(SPREAD_ID).add_worksheet(
-            title=date_str, rows=1000, cols=10)
+    return _get_or_create_ws(dt.date.today().isoformat())
 
 
 def log_trade(message: list):
-    today_ws().append_row(message, value_input_option="USER_ENTERED")
+    _retry(today_ws().append_row, message, value_input_option="USER_ENTERED")
 
 
 # ── Alert 시트 ───────────────────────────────────────
+_alert_count: dict[str, int] = {}   # 시트별 기록 행 수(메모리 추적)
+
+
 def _get_today_alert_ws() -> gspread.Worksheet:
-    tz       = ZoneInfo("Asia/Seoul")
-    today    = dt.datetime.now(tz).strftime("%Y%m%d")
+    today    = dt.datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
     ws_title = f"Alert_{today}"
-    sh = gc.open_by_key(SPREAD_ID)
-    try:
-        return sh.worksheet(ws_title)
-    except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=ws_title, rows=2000, cols=10)
-        ws.update("A1", [["Time", "Level", "Message"]])
-        ws.freeze(rows=1)
-        return ws
+    new = ws_title not in _ws_cache
+    ws  = _get_or_create_ws(ws_title, rows=4000, cols=10)
+    if new and ws_title not in _alert_count:
+        _retry(ws.update, "A1", [["Time", "Level", "Message"]])
+        _retry(ws.freeze, rows=1)
+        _alert_count[ws_title] = 1   # 헤더 행
+    return ws
 
 
 def alert(message: str, critical: bool = False, level: str = "INFO"):
-    tz  = ZoneInfo("Asia/Seoul")
-    now = dt.datetime.now(tz).strftime("%H:%M:%S")
-    ws  = _get_today_alert_ws()
-    ws.append_row([now, level, message], value_input_option="USER_ENTERED")
+    now = dt.datetime.now(ZoneInfo("Asia/Seoul")).strftime("%H:%M:%S")
     print(f"[{level}] {now} {message}")
-    if critical:
-        last_row = len(ws.get_all_values())
-        ws.format(f"B{last_row}", {
-            "backgroundColor": {"red": 1, "green": 0.7, "blue": 0.7}
-        })
+    try:
+        title = f"Alert_{dt.datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%d')}"
+        ws = _get_today_alert_ws()
+        _retry(ws.append_row, [now, level, message],
+               value_input_option="USER_ENTERED")
+        _alert_count[title] = _alert_count.get(title, 1) + 1
+        if critical:
+            _retry(ws.format, f"B{_alert_count[title]}", {
+                "backgroundColor": {"red": 1, "green": 0.7, "blue": 0.7}})
+    except Exception as e:
+        print(f"[WARN] alert 시트 기록 실패: {e}")
 
 
 # ── Param 시트 ───────────────────────────────────────
@@ -94,36 +130,33 @@ SIGNAL_HEADER = [
     "SMA20", "EMA20", "SMA60", "EMA60",
 ]
 
+_signal_ready = False
+
+
 def _ensure_signal_sheet() -> gspread.Worksheet:
-    sh = gc.open_by_key(SPREAD_ID)
-    try:
-        ws = sh.worksheet("signal")
-    except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title="signal", rows=1000,
-                              cols=len(SIGNAL_HEADER))
-    ws.update(values=[SIGNAL_HEADER], range_name="A1")
-    ws.freeze(rows=1)
+    global _signal_ready
+    ws = _get_or_create_ws("signal", rows=1000, cols=len(SIGNAL_HEADER))
+    if not _signal_ready:
+        _retry(ws.update, values=[SIGNAL_HEADER], range_name="A1")
+        _retry(ws.freeze, rows=1)
+        _signal_ready = True
     return ws
 
 
 def update_signal_sheet(rows: list[list]):
     ws = _ensure_signal_sheet()
-    ws.append_rows(rows, value_input_option="USER_ENTERED")
+    _retry(ws.append_rows, rows, value_input_option="USER_ENTERED")
 
 
 # ── Portfolio 시트 ───────────────────────────────────
 def update_portfolio_sheet(bal: list[dict], prices: dict):
-    try:
-        port_ws = open_sheet("Portfolio")
-    except gspread.WorksheetNotFound:
-        port_ws = gc.open_by_key(SPREAD_ID).add_worksheet(
-            title="Portfolio", rows=1000, cols=20)
+    port_ws = _get_or_create_ws("Portfolio", rows=1000, cols=20)
 
     # 이전 데이터 잔재가 남지 않도록 항상 전체 클리어 후 다시 쓴다
-    port_ws.batch_clear(["A1:Z100"])
+    _retry(port_ws.batch_clear, ["A1:Z100"])
 
     if not bal:
-        port_ws.update(values=[["보유종목이 없습니다"]], range_name="A1")
+        _retry(port_ws.update, values=[["보유종목이 없습니다"]], range_name="A1")
         return
 
     rows = [["Ticker", "Name", "Qty", "AvgPrice", "CurPrice", "PnL(%)"]]
@@ -137,9 +170,9 @@ def update_portfolio_sheet(bal: list[dict], prices: dict):
 
     rng = f"A1:F{len(rows)}"
     # RAW: 티커 '000660' 이 숫자 660 으로 변환되지 않게
-    port_ws.update(values=rows, range_name=rng, value_input_option="RAW")
-    port_ws.format("A1:F1", {
+    _retry(port_ws.update, values=rows, range_name=rng, value_input_option="RAW")
+    _retry(port_ws.format, "A1:F1", {
         "backgroundColor": {"red": 0.9, "green": 0.9, "blue": 0.9},
         "textFormat": {"bold": True},
     })
-    port_ws.freeze(rows=1)
+    _retry(port_ws.freeze, rows=1)
