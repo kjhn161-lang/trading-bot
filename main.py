@@ -2,7 +2,7 @@
 자동투자봇 메인 루프.
 Colab 의존성 완전 제거 → Railway (또는 로컬) 에서 직접 실행.
 """
-import ast, json, re, time
+import os, ast, json, re, time
 import datetime as dt
 from collections import defaultdict, deque
 from zoneinfo import ZoneInfo
@@ -51,6 +51,7 @@ us_signal_min = (-1, -1)
 us_close_report_date: dt.date | None = None
 tv_watch_us: dict[str, str] = {}
 last_swing_date: dt.date | None = None   # 스윙 사이클 실행일
+US_ENABLED = os.environ.get("US_ENABLED", "false").lower() == "true"   # 미국장 on/off
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -233,8 +234,8 @@ def run_trading_loop():
                 tv_watch.clear()
                 signal_rows = []
 
-            # ── 미국장 사이클 ──
-            if is_us_market_open(now):
+            # ── 미국장 사이클 (US_ENABLED=true 일 때만) ──
+            if US_ENABLED and is_us_market_open(now):
                 try:
                     P = load_params(param_ws)
                     run_us_cycle(now,
@@ -246,7 +247,8 @@ def run_trading_loop():
                 continue
 
             # ── 미국장 마감 브리핑 (KST 새벽, 1회) ──
-            if (dt.time(5, 0) <= now.time() < dt.time(8, 20)
+            if (US_ENABLED
+                    and dt.time(5, 0) <= now.time() < dt.time(8, 20)
                     and now.weekday() in (1, 2, 3, 4, 5)   # 화~토 새벽
                     and us_close_report_date != now.date()):
                 globals()["us_close_report_date"] = now.date()
