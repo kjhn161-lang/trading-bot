@@ -30,6 +30,7 @@ from notify import send_telegram
 from report import closing_briefing, us_closing_briefing
 from webhook import start_webhook_server, tv_signals
 from swing import run_swing_cycle
+from tg_reader import start_tg_reader
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -196,6 +197,7 @@ def run_trading_loop():
 
     print("[✓] 트레이딩 루프 시작")
     start_webhook_server()
+    start_tg_reader()
     err_cnt = 0
 
     while True:

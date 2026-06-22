@@ -1,0 +1,126 @@
+"""
+텔레그램 채널/리딩방 수집 → GPT 요약 → 'TelegramFeed' 시트 기록.
+사용자 계정 세션(StringSession) 사용. TG_ENABLED=true 일 때만 동작.
+
+필요 환경변수: TG_API_ID, TG_API_HASH, TG_SESSION
+채널 목록: Param 시트 G6:G (@username 또는 t.me 링크)
+"""
+import os, re, json, time, asyncio, threading
+import datetime as dt
+from zoneinfo import ZoneInfo
+
+from config import OPENAI_API_KEY, OPENAI_MODEL
+from sheets import _get_or_create_ws, _retry, open_sheet, alert
+from openai import OpenAI
+
+TG_ENABLED  = os.environ.get("TG_ENABLED", "false").lower() == "true"
+_API_ID     = os.environ.get("TG_API_ID", "")
+_API_HASH   = os.environ.get("TG_API_HASH", "")
+_SESSION    = os.environ.get("TG_SESSION", "")
+POLL_MIN    = int(os.environ.get("TG_POLL_MIN", "20"))   # 수집 주기(분)
+MAX_PER_CH  = int(os.environ.get("TG_MAX_PER_CH", "15"))  # 채널별 1회 최대 메시지
+
+FEED_WS  = "TelegramFeed"
+FEED_HEADER = ["Time", "Channel", "Tickers", "Summary", "Raw"]
+_feed_ready = False
+_last_id: dict[str, int] = {}          # 채널별 마지막 처리 message_id
+
+_client = OpenAI(api_key=OPENAI_API_KEY)
+
+
+def _channels() -> list[str]:
+    """Param 시트 G6:G 채널 목록."""
+    try:
+        return [c[0].strip() for c in _retry(open_sheet("Param").get, "G6:G")
+                if c and c[0].strip()]
+    except Exception:
+        return []
+
+
+def _feed_sheet():
+    global _feed_ready
+    ws = _get_or_create_ws(FEED_WS, rows=4000, cols=len(FEED_HEADER))
+    if not _feed_ready:
+        _retry(ws.update, values=[FEED_HEADER], range_name="A1")
+        _retry(ws.freeze, rows=1)
+        _feed_ready = True
+    return ws
+
+
+def _summarize(channel: str, texts: list[str]) -> list[dict]:
+    """메시지 묶음 → [{tickers, summary, raw}] 추출."""
+    joined = "\n---\n".join(texts)[:6000]
+    prompt = f"""
+다음은 한국/미국 주식 리딩방·채널의 최근 메시지야. 종목 관련 정보만 정리해.
+각 항목을 JSON 배열로: [{{"tickers":"삼성전자(005930), NVDA","summary":"한 줄 요지","raw":"핵심 원문 일부"}}]
+종목 언급이 없는 잡담은 제외. 없으면 [] 만 출력. 마크다운 금지.
+
+메시지:
+{joined}
+"""
+    try:
+        chat = _client.chat.completions.create(
+            model=OPENAI_MODEL, messages=[{"role": "user", "content": prompt}])
+        txt = re.sub(r"```[^\n]*\n|\n```", "",
+                     (chat.choices[0].message.content or "").strip()).strip()
+        data = json.loads(txt)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+async def _poll_once(client):
+    from telethon import functions  # noqa
+    channels = _channels()
+    if not channels:
+        return
+    tz = ZoneInfo("Asia/Seoul")
+    for ch in channels:
+        try:
+            msgs = []
+            min_id = _last_id.get(ch, 0)
+            async for m in client.iter_messages(ch, limit=MAX_PER_CH):
+                if m.id <= min_id or not (m.message or "").strip():
+                    continue
+                msgs.append(m)
+            if not msgs:
+                continue
+            _last_id[ch] = max(m.id for m in msgs)
+            texts = [m.message for m in reversed(msgs)]
+            items = _summarize(ch, texts)
+            if not items:
+                continue
+            now = dt.datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+            rows = [[now, ch, it.get("tickers", ""),
+                     it.get("summary", ""), it.get("raw", "")[:300]]
+                    for it in items]
+            _retry(_feed_sheet().append_rows, rows,
+                   value_input_option="USER_ENTERED")
+            alert(f"[TG] {ch} {len(rows)}건 기록", level="INFO")
+        except Exception as e:
+            alert(f"[TG] {ch} 수집 실패: {e}", level="WARN")
+
+
+async def _runner():
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    client = TelegramClient(StringSession(_SESSION), int(_API_ID), _API_HASH)
+    await client.start()
+    print("[✓] 텔레그램 리더 시작")
+    while True:
+        try:
+            await _poll_once(client)
+        except Exception as e:
+            print(f"[TG] poll error: {e}")
+        await asyncio.sleep(POLL_MIN * 60)
+
+
+def start_tg_reader():
+    """전용 스레드에서 텔레그램 리더 기동 (TG_ENABLED=true 일 때만)."""
+    if not (TG_ENABLED and _API_ID and _API_HASH and _SESSION):
+        return
+    def _run():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(_runner())
+    threading.Thread(target=_run, daemon=True).start()
