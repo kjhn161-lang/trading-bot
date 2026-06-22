@@ -77,9 +77,11 @@ async def _poll_once(client):
     tz = ZoneInfo("Asia/Seoul")
     for ch in channels:
         try:
+            # 비공개 채널 숫자 ID(-100...)는 int 로 변환, 공개는 @username 그대로
+            target = int(ch) if re.fullmatch(r"-?\d+", ch) else ch
             msgs = []
             min_id = _last_id.get(ch, 0)
-            async for m in client.iter_messages(ch, limit=MAX_PER_CH):
+            async for m in client.iter_messages(target, limit=MAX_PER_CH):
                 if m.id <= min_id or not (m.message or "").strip():
                     continue
                 msgs.append(m)
