@@ -25,6 +25,21 @@ FEED_HEADER = ["Time", "Channel", "Tickers", "Summary", "Raw"]
 _feed_ready = False
 _last_id: dict[str, int] = {}          # 채널별 마지막 처리 message_id
 
+# 매매 루프가 읽어가는 리딩방 신호 (스레드 공유)
+#   tg_picks_kr: {6자리코드: 의견}   tg_picks_us: {심볼: 의견}
+tg_picks_kr: dict[str, str] = {}
+tg_picks_us: dict[str, str] = {}
+
+
+def drain_tg_picks():
+    """현재 리딩방 신호 스냅샷 반환 (KR, US)."""
+    return dict(tg_picks_kr), dict(tg_picks_us)
+
+
+def clear_tg_picks():
+    tg_picks_kr.clear()
+    tg_picks_us.clear()
+
 _client = OpenAI(api_key=OPENAI_API_KEY)
 
 
@@ -48,11 +63,17 @@ def _feed_sheet():
 
 
 def _summarize(channel: str, texts: list[str]) -> list[dict]:
-    """메시지 묶음 → [{tickers, summary, raw}] 추출."""
+    """메시지 묶음 → [{tickers, codes, us, sentiment, summary, raw}] 추출."""
     joined = "\n---\n".join(texts)[:6000]
     prompt = f"""
 다음은 한국/미국 주식 리딩방·채널의 최근 메시지야. 종목 관련 정보만 정리해.
-각 항목을 JSON 배열로: [{{"tickers":"삼성전자(005930), NVDA","summary":"한 줄 요지","raw":"핵심 원문 일부"}}]
+각 항목을 JSON 배열로 출력:
+[{{"tickers":"삼성전자(005930), NVDA",
+   "codes":["005930"],          // 한국 종목 6자리 코드(아는 것만, 모르면 빈 배열)
+   "us":["NVDA"],               // 미국 심볼(아는 것만)
+   "sentiment":"매수",          // 매수/매도/관망 중 하나
+   "summary":"한 줄 요지",
+   "raw":"핵심 원문 일부"}}]
 종목 언급이 없는 잡담은 제외. 없으면 [] 만 출력. 마크다운 금지.
 
 메시지:
@@ -98,6 +119,18 @@ async def _poll_once(client):
                     for it in items]
             _retry(_feed_sheet().append_rows, rows,
                    value_input_option="USER_ENTERED")
+
+            # 매매 루프로 신호 전달 (코드/심볼 + 의견)
+            for it in items:
+                note = f"{it.get('sentiment','')}: {it.get('summary','')}"[:120]
+                for code in it.get("codes", []) or []:
+                    code = str(code).strip()
+                    if re.fullmatch(r"\d{6}", code):
+                        tg_picks_kr[code] = note
+                for sym in it.get("us", []) or []:
+                    sym = str(sym).strip().upper()
+                    if re.fullmatch(r"[A-Z]{1,5}", sym):
+                        tg_picks_us[sym] = note
             alert(f"[TG] {ch} {len(rows)}건 기록", level="INFO")
         except Exception as e:
             alert(f"[TG] {ch} 수집 실패: {e}", level="WARN")

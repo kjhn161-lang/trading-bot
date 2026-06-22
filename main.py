@@ -30,7 +30,7 @@ from notify import send_telegram
 from report import closing_briefing, us_closing_briefing
 from webhook import start_webhook_server, tv_signals
 from swing import run_swing_cycle
-from tg_reader import start_tg_reader
+from tg_reader import start_tg_reader, drain_tg_picks, clear_tg_picks
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -234,6 +234,7 @@ def run_trading_loop():
                 candle_cache.clear()
                 last_time.clear()
                 tv_watch.clear()
+                clear_tg_picks()
                 signal_rows = []
 
             # ── 미국장 사이클 (US_ENABLED=true 일 때만) ──
@@ -304,6 +305,12 @@ def run_trading_loop():
                 pool = manual_pool or list(candle_cache.keys())
 
             for tk in tv_watch:
+                if tk not in pool:
+                    pool.append(tk)
+
+            # 텔레그램 리딩방 신호 → pool 추가 (KR 코드)
+            tg_kr, _tg_us = drain_tg_picks()
+            for tk in tg_kr:
                 if tk not in pool:
                     pool.append(tk)
             print(f"-- Pool: {pool}")
@@ -378,12 +385,19 @@ def run_trading_loop():
                     {tk: list(HIST_BUF[tk]) for tk in pool},
                     ensure_ascii=False)
                 guidelines  = [c[0] for c in param_ws.get("D7:D") if c]
-                # TV 신호 발생 종목을 GPT 컨텍스트로 전달
-                news_prompt = ""
+                # TV·텔레그램 신호를 GPT 컨텍스트로 전달
+                news_parts = []
                 if tv_watch:
-                    news_prompt = ("트레이딩뷰 지표 신호가 발생한 종목(주목 필요): "
-                                   + ", ".join(f"{t}({n})" if n else t
-                                               for t, n in tv_watch.items()))
+                    news_parts.append(
+                        "트레이딩뷰 지표 신호 종목: "
+                        + ", ".join(f"{t}({n})" if n else t
+                                    for t, n in tv_watch.items()))
+                tg_kr, _tg_us = drain_tg_picks()
+                if tg_kr:
+                    news_parts.append(
+                        "★텔레그램 리딩방 의견(중요하게 반영): "
+                        + " / ".join(f"{t} {n}" for t, n in tg_kr.items()))
+                news_prompt = "\n".join(news_parts)
 
                 prompt = _build_gpt_prompt(price_json, news_prompt, guidelines)
 
