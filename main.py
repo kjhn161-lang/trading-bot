@@ -36,7 +36,7 @@ from tg_reader import start_tg_reader
 tz             = ZoneInfo("Asia/Seoul")
 candle_cache:  dict[str, pd.DataFrame] = {}
 last_time:     dict[str, dt.datetime]  = {}
-HIST_BUF       = defaultdict(lambda: deque(maxlen=50))
+HIST_BUF       = defaultdict(lambda: deque(maxlen=15))   # 토큰 절감: 50→15
 signal_rows    = []
 last_signal_min = (-1, -1)
 last_pool_refresh = dt.datetime.min.replace(tzinfo=tz)
@@ -47,7 +47,7 @@ tv_watch: dict[str, str] = {}   # TV 신호로 추가된 종목 {ticker: note} (
 
 # ── 미국장 상태 ──────────────────────────────────────
 us_cache: dict[str, pd.DataFrame] = {}
-US_HIST = defaultdict(lambda: deque(maxlen=50))
+US_HIST = defaultdict(lambda: deque(maxlen=15))   # 토큰 절감: 50→15
 us_signal_min = (-1, -1)
 us_close_report_date: dt.date | None = None
 tv_watch_us: dict[str, str] = {}
