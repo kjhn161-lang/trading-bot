@@ -53,6 +53,8 @@ us_close_report_date: dt.date | None = None
 tv_watch_us: dict[str, str] = {}
 last_swing_date: dt.date | None = None   # 스윙 사이클 실행일
 US_ENABLED = os.environ.get("US_ENABLED", "false").lower() == "true"   # 미국장 on/off
+SWING_ENABLED     = os.environ.get("SWING_ENABLED", "false").lower() == "true"
+DISCOVERY_ENABLED = os.environ.get("DISCOVERY_ENABLED", "false").lower() == "true"
 
 client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -281,8 +283,8 @@ def run_trading_loop():
             max_pct  = float(P.get("MAX_POS_PCT", DEFAULT_MAX_PCT * 100)) / 100
             print(f"-- STOP {stop_pct}%  TP {tp_pct}%  MAX {max_pct*100:.0f}%")
 
-            # ②-0 스윙 사이클 (하루 1회, 장 초반 09:10 이후)
-            if (last_swing_date != now.date()
+            # ②-0 스윙 사이클 (SWING_ENABLED=true 일 때만, 하루 1회 09:10 이후)
+            if (SWING_ENABLED and last_swing_date != now.date()
                     and now.time() >= dt.time(9, 10)):
                 last_swing_date = now.date()
                 try:
@@ -296,7 +298,7 @@ def run_trading_loop():
             # ③ 종목 pool (Param 시트 B6:B + 자동 탐색)
             manual_pool = [c[0] for c in param_ws.get("B6:B") if c]
             elapsed = (now - last_pool_refresh).total_seconds() / 60
-            if elapsed >= POOL_REFRESH_MIN:
+            if DISCOVERY_ENABLED and elapsed >= POOL_REFRESH_MIN:
                 print("-- 종목 자동 탐색 중...")
                 pool = discover_pool(manual_pool, max_picks=15)
                 last_pool_refresh = now
