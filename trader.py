@@ -80,6 +80,8 @@ def process_order_batch(orders: list[dict] | str,
     snap         = get_portfolio_snapshot()
     port_total   = snap["total_val"]
     pos_val      = {p["ticker"]: p["value"] for p in snap["positions"]}
+    held_qty     = {p["ticker"]: p["qty"] for p in snap["positions"]}
+    cash_left    = snap["cash"]            # 잔여 매수 가능 현금
     pending_val  = defaultdict(float)
     try:
         from swing import get_swing_tickers
@@ -102,24 +104,31 @@ def process_order_batch(orders: list[dict] | str,
             continue
 
         if side == "sell":
-            order_market("sell", ticker, qty)
+            # 보유하지 않은 종목은 매도 시도 자체를 안 함 (헛주문 방지)
+            owned = held_qty.get(ticker, 0)
+            if owned <= 0:
+                alert(f"{ticker} 미보유 → 매도 스킵", level="INFO")
+                continue
+            order_market("sell", ticker, min(qty, owned))
             continue
 
-        # 매수 한도 체크
+        # 매수: 포지션 한도 + 잔여 현금 둘 다 충족할 때만
         cur_val   = pos_val.get(ticker, 0.0)
         allow_max = port_total * max_pct
         price     = get_price(ticker)
         need_val  = qty * price
-        total_after = cur_val + pending_val[ticker] + need_val
 
-        if total_after > allow_max:
-            avail_qty = int((allow_max - cur_val - pending_val[ticker]) // price)
-            if avail_qty <= 0:
-                alert(f"{ticker} 한도 초과 → 매수 스킵", level="INFO")
-                continue
-            alert(f"{ticker} 수량 조정 → {avail_qty}주 (한도 {max_pct*100:.0f}%)")
-            qty      = avail_qty
-            need_val = qty * price
+        # 1) 포지션 한도(MAX_PCT) 체크
+        if cur_val + pending_val[ticker] + need_val > allow_max:
+            qty = int((allow_max - cur_val - pending_val[ticker]) // price)
+        # 2) 잔여 현금 체크
+        if qty > 0 and qty * price > cash_left:
+            qty = int(cash_left // price)
+        if qty <= 0:
+            alert(f"{ticker} 한도/현금 부족 → 매수 스킵", level="INFO")
+            continue
+        need_val = qty * price
 
         if order_market("buy", ticker, qty):
             pending_val[ticker] += need_val
+            cash_left -= need_val
