@@ -20,6 +20,9 @@ _SESSION    = os.environ.get("TG_SESSION", "")
 POLL_MIN    = int(os.environ.get("TG_POLL_MIN", "20"))   # 수집 주기(분)
 MAX_PER_CH  = int(os.environ.get("TG_MAX_PER_CH", "15"))  # 채널별 1회 최대 메시지
 
+# 출석체크 감지 키워드
+ATTEND_KEYWORDS = ["출석체크", "출석 체크", "출석", "출첵", "출석부", "참석체크"]
+
 FEED_WS  = "TelegramFeed"
 FEED_HEADER = ["Time", "Channel", "Tickers", "Summary", "Raw"]
 _feed_ready = False
@@ -110,6 +113,17 @@ async def _poll_once(client):
                 continue
             _last_id[ch] = max(m.id for m in msgs)
             texts = [m.message for m in reversed(msgs)]
+
+            # 출석체크 감지 → 텔레그램 즉시 알림
+            for t in texts:
+                if any(k in t for k in ATTEND_KEYWORDS):
+                    try:
+                        from notify import send_telegram
+                        send_telegram(f"📌 출석체크 알림 [{ch}]\n{t[:200]}")
+                    except Exception:
+                        pass
+                    break
+
             items = _summarize(ch, texts)
             if not items:
                 continue
