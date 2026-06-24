@@ -210,8 +210,13 @@ def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
 def order_market(side: str, ticker: str, qty: int,
                  account_no: str = KIS_ACCOUNT,
                  prod_code: str = KIS_AC_CODE) -> bool:
-    import datetime as dt
+    import os, datetime as dt
     from sheets import log_trade, alert
+
+    # 매매 일시정지 스위치 (TRADING_ENABLED=false 면 주문 차단)
+    if os.environ.get("TRADING_ENABLED", "true").lower() != "true":
+        alert(f"[정지중] {ticker} {side.upper()} {qty}주 주문 차단", level="INFO")
+        return False
 
     url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
     payload = {
