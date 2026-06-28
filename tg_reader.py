@@ -19,6 +19,9 @@ _API_HASH   = os.environ.get("TG_API_HASH", "")
 _SESSION    = os.environ.get("TG_SESSION", "")
 POLL_MIN    = int(os.environ.get("TG_POLL_MIN", "20"))   # 수집 주기(분)
 MAX_PER_CH  = int(os.environ.get("TG_MAX_PER_CH", "15"))  # 채널별 1회 최대 메시지
+# 특정 인물 추적: 쉼표구분 username (예: "Theodosia88"). 비면 기능 off
+VIP_USERS = [u.strip().lstrip("@").lower()
+             for u in os.environ.get("TG_VIP_USERS", "").split(",") if u.strip()]
 
 # 출석체크 감지 키워드
 ATTEND_KEYWORDS = ["출석체크", "출석 체크", "출석", "출첵", "출석부", "참석체크"]
@@ -93,6 +96,41 @@ def _summarize(channel: str, texts: list[str]) -> list[dict]:
         return []
 
 
+def _vip_beginner_summary(name: str, texts: list[str]) -> str:
+    """특정 인물 글을 주식 완전 초보용으로 정리."""
+    joined = "\n---\n".join(texts)[:6000]
+    prompt = f"""
+다음은 주식 전문가 '{name}'가 텔레그램에 올린 분석 글이야.
+주식을 처음 접하는 완전 초보도 이해할 수 있게 한국어로 쉽게 정리해줘.
+- 어려운 용어는 괄호로 풀어서 설명
+- 어떤 종목을 왜 주목하는지
+- 사라는 건지/팔라는 건지/지켜보라는 건지 명확히
+- 초보가 주의할 점 한 줄
+마크다운 기호(#,*) 쓰지 말고 이모지로 가독성만. 너무 길지 않게.
+
+원문:
+{joined}
+"""
+    try:
+        chat = _client.chat.completions.create(
+            model=OPENAI_MODEL, messages=[{"role": "user", "content": prompt}])
+        return (chat.choices[0].message.content or "").strip()
+    except Exception as e:
+        return f"(요약 실패: {e})\n원문:\n{joined[:800]}"
+
+
+async def _msg_username(m) -> str:
+    """메시지 작성자 username(소문자) — 채널/그룹 모두 대응."""
+    try:
+        s = await m.get_sender()
+        if s is not None and getattr(s, "username", None):
+            return s.username.lower()
+    except Exception:
+        pass
+    # 채널 글은 작성자명이 post_author 로만 올 수 있음
+    return (getattr(m, "post_author", "") or "").lower()
+
+
 async def _poll_once(client):
     from telethon import functions  # noqa
     channels = _channels()
@@ -112,7 +150,37 @@ async def _poll_once(client):
             if not msgs:
                 continue
             _last_id[ch] = max(m.id for m in msgs)
-            texts = [m.message for m in reversed(msgs)]
+            ordered = list(reversed(msgs))
+            texts = [m.message for m in ordered]
+
+            # 특정 인물(VIP) 글만 분리 → 초보용 요약 + 전략 반영
+            if VIP_USERS:
+                vip_texts = []
+                for m in ordered:
+                    uname = await _msg_username(m)
+                    if uname and uname in VIP_USERS:
+                        vip_texts.append(m.message)
+                if vip_texts:
+                    vip = VIP_USERS[0]
+                    summary = _vip_beginner_summary(vip, vip_texts)
+                    try:
+                        from notify import send_telegram
+                        send_telegram(f"📊 {vip} 분석 정리\n\n{summary}")
+                    except Exception:
+                        pass
+                    # 전략 반영: 종목 코드/의견 추출 → tg_picks ("VIP:" 라벨)
+                    for it in _summarize(ch, vip_texts):
+                        note = f"VIP({vip}) {it.get('sentiment','')}: {it.get('summary','')}"[:120]
+                        for code in it.get("codes", []) or []:
+                            if re.fullmatch(r"\d{6}", str(code).strip()):
+                                tg_picks_kr[str(code).strip()] = note
+                        for sym in it.get("us", []) or []:
+                            if re.fullmatch(r"[A-Z]{1,5}", str(sym).strip().upper()):
+                                tg_picks_us[str(sym).strip().upper()] = note
+                    _retry(_feed_sheet().append_rows,
+                           [[dt.datetime.now(tz).strftime("%Y-%m-%d %H:%M"),
+                             f"{ch} (VIP:{vip})", "", summary[:300], ""]],
+                           value_input_option="USER_ENTERED")
 
             # 출석체크 감지 → 텔레그램 즉시 알림
             for t in texts:
