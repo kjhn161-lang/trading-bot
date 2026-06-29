@@ -25,6 +25,7 @@ VIP_USERS = [u.strip().lstrip("@").lower()
 
 # 출석체크 감지 키워드
 ATTEND_KEYWORDS = ["출석체크", "출석 체크", "출석", "출첵", "출석부", "참석체크"]
+_attend_alert_date: dt.date | None = None   # 출석 알림 발송일(하루 1회)
 
 FEED_WS  = "TelegramFeed"
 FEED_HEADER = ["Time", "Channel", "Tickers", "Summary", "Raw"]
@@ -182,15 +183,20 @@ async def _poll_once(client):
                              f"{ch} (VIP:{vip})", "", summary[:300], ""]],
                            value_input_option="USER_ENTERED")
 
-            # 출석체크 감지 → 텔레그램 즉시 알림
-            for t in texts:
-                if any(k in t for k in ATTEND_KEYWORDS):
-                    try:
-                        from notify import send_telegram
-                        send_telegram(f"📌 출석체크 알림 [{ch}]\n{t[:200]}")
-                    except Exception:
-                        pass
-                    break
+            # 출석체크 감지 → 18:30 이후 하루 1회만 알림
+            global _attend_alert_date
+            _now = dt.datetime.now(tz)
+            if (_attend_alert_date != _now.date()
+                    and _now.time() >= dt.time(18, 30)):
+                for t in texts:
+                    if any(k in t for k in ATTEND_KEYWORDS):
+                        try:
+                            from notify import send_telegram
+                            send_telegram(f"📌 출석체크 알림 [{ch}]\n{t[:200]}")
+                            _attend_alert_date = _now.date()
+                        except Exception:
+                            pass
+                        break
 
             items = _summarize(ch, texts)
             if not items:

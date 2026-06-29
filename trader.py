@@ -91,8 +91,13 @@ def process_order_batch(orders: list[dict] | str,
         swing_set = set()
     manual_set = get_manual_tickers()
 
+    # 예수금이 최소 매수금 미만이면 매수 주문은 아예 건너뜀 (토큰·API 낭비 방지)
+    MIN_CASH = 50000
+    skip_buys = cash_left <= MIN_CASH
+    if skip_buys:
+        alert(f"예수금 {cash_left:,.0f}원 ≤ {MIN_CASH:,}원 → 매수 스킵", level="INFO")
+
     for od in orders:
-        time.sleep(0.5)   # KIS 초당 거래건수 제한 보호
         side   = od.get("side", "").lower()
         ticker = od.get("ticker", "")
         qty    = int(od.get("qty", 0))
@@ -100,6 +105,11 @@ def process_order_batch(orders: list[dict] | str,
         if side not in ("buy", "sell") or not ticker or qty <= 0:
             alert(f"잘못된 주문 형식 ➜ {od}", level="WARN")
             continue
+
+        if side == "buy" and skip_buys:
+            continue   # 현금 부족 → 매수 주문 자체를 던지지 않음
+
+        time.sleep(0.5)   # KIS 초당 거래건수 제한 보호
 
         if ticker in swing_set:
             alert(f"{ticker} 스윙 보유 종목 → 단타 주문 스킵", level="INFO")
