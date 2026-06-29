@@ -20,7 +20,8 @@ from sheets import (
     open_sheet, alert, load_params,
     update_signal_sheet, update_portfolio_sheet,
 )
-from market import get_price, get_minute_candle, get_balance
+from market import (get_price, get_minute_candle, get_balance,
+                    get_portfolio_snapshot)
 from market_us import (get_price_us, get_minute_candle_us, get_balance_us,
                        order_us, is_us_market_open, US_MAX_USD)
 from indicators import add_indicators, latest_record, signal_row, safe_num
@@ -383,51 +384,63 @@ def run_trading_loop():
                     update_signal_sheet(signal_rows)
                     signal_rows = []
 
-                price_json  = json.dumps(
-                    {tk: list(HIST_BUF[tk]) for tk in pool},
-                    ensure_ascii=False)
-                guidelines  = [c[0] for c in param_ws.get("D7:D") if c]
-                # TV·텔레그램 신호를 GPT 컨텍스트로 전달
-                news_parts = []
-                if tv_watch:
-                    news_parts.append(
-                        "트레이딩뷰 지표 신호 종목: "
-                        + ", ".join(f"{t}({n})" if n else t
-                                    for t, n in tv_watch.items()))
-                tg_kr, _tg_us = drain_tg_picks()
-                if tg_kr:
-                    news_parts.append(
-                        "★텔레그램 리딩방 의견(중요하게 반영): "
-                        + " / ".join(f"{t} {n}" for t, n in tg_kr.items()))
-                news_prompt = "\n".join(news_parts)
+                # 2번: 예수금 부족하면 GPT 단타 호출 자체를 스킵 (토큰 절약)
+                #   손절·익절은 check_risk_exit 가 GPT 없이 계속 처리하므로 안전
+                _cash = None
+                try:
+                    _cash = get_portfolio_snapshot()["cash"]
+                except Exception:
+                    pass
 
-                prompt = _build_gpt_prompt(price_json, news_prompt, guidelines)
-
-                chat = client.chat.completions.create(
-                    model=OPENAI_MODEL,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                raw      = (chat.choices[0].message.content or "").strip()
-                gpt_text = re.sub(r"```[^\n]*\n|\n```", "", raw).strip()
-
-                if not gpt_text:
-                    alert("GPT 응답 없음 → 관망", level="WARN")
+                if _cash is not None and _cash <= 50000:
+                    alert(f"예수금 {_cash:,.0f}원 → GPT 단타 호출 스킵(토큰 절약)",
+                          level="INFO")
                 else:
-                    try:
-                        orders = json.loads(gpt_text)
-                    except json.JSONDecodeError:
-                        try:
-                            orders = ast.literal_eval(gpt_text)
-                        except Exception:
-                            orders = []
+                    price_json  = json.dumps(
+                        {tk: list(HIST_BUF[tk]) for tk in pool},
+                        ensure_ascii=False)
+                    guidelines  = [c[0] for c in param_ws.get("D7:D") if c]
+                    # TV·텔레그램 신호를 GPT 컨텍스트로 전달
+                    news_parts = []
+                    if tv_watch:
+                        news_parts.append(
+                            "트레이딩뷰 지표 신호 종목: "
+                            + ", ".join(f"{t}({n})" if n else t
+                                        for t, n in tv_watch.items()))
+                    tg_kr, _tg_us = drain_tg_picks()
+                    if tg_kr:
+                        news_parts.append(
+                            "★텔레그램 리딩방 의견(중요하게 반영): "
+                            + " / ".join(f"{t} {n}" for t, n in tg_kr.items()))
+                    news_prompt = "\n".join(news_parts)
 
-                    if not orders:
-                        alert("관망 – 주문 없음", level="INFO")
+                    prompt = _build_gpt_prompt(price_json, news_prompt, guidelines)
+
+                    chat = client.chat.completions.create(
+                        model=OPENAI_MODEL,
+                        messages=[{"role": "user", "content": prompt}],
+                    )
+                    raw      = (chat.choices[0].message.content or "").strip()
+                    gpt_text = re.sub(r"```[^\n]*\n|\n```", "", raw).strip()
+
+                    if not gpt_text:
+                        alert("GPT 응답 없음 → 관망", level="WARN")
                     else:
                         try:
-                            process_order_batch(orders, max_pct=max_pct)
-                        except Exception as e:
-                            alert(f"주문 배치 오류: {e}", level="ERROR")
+                            orders = json.loads(gpt_text)
+                        except json.JSONDecodeError:
+                            try:
+                                orders = ast.literal_eval(gpt_text)
+                            except Exception:
+                                orders = []
+
+                        if not orders:
+                            alert("관망 – 주문 없음", level="INFO")
+                        else:
+                            try:
+                                process_order_batch(orders, max_pct=max_pct)
+                            except Exception as e:
+                                alert(f"주문 배치 오류: {e}", level="ERROR")
 
             err_cnt = 0
 
