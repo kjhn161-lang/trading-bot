@@ -58,10 +58,9 @@ def check_risk_exit(stop_pct: float = DEFAULT_STOP_PCT,
             except Exception as e:
                 alert(f"{ticker} 청산 실패: {e}", level="ERROR", critical=True)
 
-    # Portfolio 시트 갱신 (수집한 가격 재활용)
+    # Portfolio 시트 갱신 (앞서 조회한 잔고·가격 재활용 — 중복 호출 제거)
     try:
-        bal_fresh = get_balance()
-        update_portfolio_sheet(bal_fresh, prices)
+        update_portfolio_sheet(bal, prices)
     except Exception:
         pass
 
