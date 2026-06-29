@@ -5,7 +5,7 @@ import json
 from collections import defaultdict
 from config import KIS_ACCOUNT, KIS_AC_CODE, DEFAULT_STOP_PCT, DEFAULT_TAKE_PCT
 from market import get_price, get_balance, get_portfolio_snapshot, order_market
-from sheets import alert, update_portfolio_sheet
+from sheets import alert, update_portfolio_sheet, get_manual_tickers
 
 
 def get_portfolio_value() -> float:
@@ -30,18 +30,19 @@ def check_risk_exit(stop_pct: float = DEFAULT_STOP_PCT,
         return
 
     import time
-    # 스윙 보유 종목은 단타가 청산하지 않음
+    # 스윙·수동 보유 종목은 단타가 청산하지 않음
     try:
         from swing import get_swing_tickers
         swing_set = get_swing_tickers()
     except Exception:
         swing_set = set()
+    manual_set = get_manual_tickers()
 
     prices = {}
     for pos in bal:
         time.sleep(0.3)   # KIS 초당 호출 제한 보호
         ticker, qty, avg = pos["ticker"], pos["qty"], pos["avg"]
-        if qty == 0 or ticker in swing_set:
+        if qty == 0 or ticker in swing_set or ticker in manual_set:
             continue
         try:
             cur = get_price(ticker)
@@ -88,6 +89,7 @@ def process_order_batch(orders: list[dict] | str,
         swing_set = get_swing_tickers()
     except Exception:
         swing_set = set()
+    manual_set = get_manual_tickers()
 
     for od in orders:
         time.sleep(0.5)   # KIS 초당 거래건수 제한 보호
@@ -101,6 +103,10 @@ def process_order_batch(orders: list[dict] | str,
 
         if ticker in swing_set:
             alert(f"{ticker} 스윙 보유 종목 → 단타 주문 스킵", level="INFO")
+            continue
+
+        if ticker in manual_set:
+            alert(f"{ticker} 수동 관리 종목 → 봇 주문 스킵", level="INFO")
             continue
 
         if side == "sell":

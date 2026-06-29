@@ -102,6 +102,26 @@ def alert(message: str, critical: bool = False, level: str = "INFO"):
         print(f"[WARN] alert 시트 기록 실패: {e}")
 
 
+# ── 수동 보유 종목 (봇이 건드리지 않음) ──────────────
+_manual_cache: set = set()
+_manual_ts: float = 0.0
+
+
+def get_manual_tickers() -> set:
+    """Param 시트 H6:H = 수동 관리 종목(봇 매수·매도·손절 제외). 60초 캐시."""
+    global _manual_cache, _manual_ts
+    now = time.time()
+    if now - _manual_ts < 60:
+        return _manual_cache
+    try:
+        col = _retry(open_sheet("Param").get, "H6:H")
+        _manual_cache = {c[0].strip() for c in col if c and c[0].strip()}
+        _manual_ts = now
+    except Exception:
+        pass
+    return _manual_cache
+
+
 # ── Param 시트 ───────────────────────────────────────
 def load_params(param_ws: gspread.Worksheet) -> dict:
     headers = param_ws.row_values(3)[1:]
