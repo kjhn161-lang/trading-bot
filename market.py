@@ -213,8 +213,8 @@ def order_market(side: str, ticker: str, qty: int,
     import os, datetime as dt
     from sheets import log_trade, alert
 
-    # 매매 일시정지 스위치 (TRADING_ENABLED=false 면 주문 차단)
-    if os.environ.get("TRADING_ENABLED", "true").lower() != "true":
+    # 매매 일시정지 스위치 (명확히 false/off/0 일 때만 차단. 공백·미설정=켜짐)
+    if os.environ.get("TRADING_ENABLED", "true").strip().lower() in ("false", "off", "0", "no"):
         alert(f"[정지중] {ticker} {side.upper()} {qty}주 주문 차단", level="INFO")
         return False
 

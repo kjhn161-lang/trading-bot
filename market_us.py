@@ -121,7 +121,7 @@ def order_us(side: str, symbol: str, qty: int, price: float) -> bool:
     """미국주식 지정가 주문 (시장가 미지원 → 현재가 ±1% 지정가)."""
     from sheets import log_trade, alert
 
-    if os.environ.get("TRADING_ENABLED", "true").lower() != "true":
+    if os.environ.get("TRADING_ENABLED", "true").strip().lower() in ("false", "off", "0", "no"):
         alert(f"[정지중] US {symbol} {side.upper()} 주문 차단", level="INFO")
         return False
 
