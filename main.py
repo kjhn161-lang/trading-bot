@@ -64,12 +64,15 @@ param_ws = open_sheet("Param")
 
 
 def _build_gpt_prompt(price_json: str, news_prompt: str,
-                      guidelines: list[str]) -> str:
+                      guidelines: list[str], holdings: str = "") -> str:
     answer_format = '[{"side":"BUY","ticker":"005930","qty":10}, ...]'
     return f"""
 너는 유능한 주식투자 전문가야. 데이 트레이딩 조언을 해줘.
 아래 누적 1분봉 지표 데이터를 분석해줘:
 {price_json}
+
+현재 내 보유종목(코드:수량): {holdings or "없음"}
+※ 매도(SELL)는 위 보유종목에 대해서만 제안해. 보유하지 않은 종목은 절대 SELL 하지 마.
 
 뉴스 데이터: {news_prompt}
 매매 지침: {guidelines}
@@ -387,8 +390,12 @@ def run_trading_loop():
                 # 2번: 예수금 부족하면 GPT 단타 호출 자체를 스킵 (토큰 절약)
                 #   손절·익절은 check_risk_exit 가 GPT 없이 계속 처리하므로 안전
                 _cash = None
+                _holdings_str = ""
                 try:
-                    _cash = get_portfolio_snapshot()["cash"]
+                    _snap = get_portfolio_snapshot()
+                    _cash = _snap["cash"]
+                    _holdings_str = ", ".join(
+                        f"{p['ticker']}:{p['qty']}" for p in _snap["positions"])
                 except Exception:
                     pass
 
@@ -414,7 +421,8 @@ def run_trading_loop():
                             + " / ".join(f"{t} {n}" for t, n in tg_kr.items()))
                     news_prompt = "\n".join(news_parts)
 
-                    prompt = _build_gpt_prompt(price_json, news_prompt, guidelines)
+                    prompt = _build_gpt_prompt(price_json, news_prompt,
+                                               guidelines, _holdings_str)
 
                     chat = client.chat.completions.create(
                         model=OPENAI_MODEL,
