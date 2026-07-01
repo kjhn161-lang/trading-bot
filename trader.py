@@ -4,7 +4,8 @@
 import json
 from collections import defaultdict
 from config import KIS_ACCOUNT, KIS_AC_CODE, DEFAULT_STOP_PCT, DEFAULT_TAKE_PCT
-from market import get_price, get_balance, get_portfolio_snapshot, order_market
+from market import (get_price, get_balance, get_portfolio_snapshot,
+                    order_market, get_orderable_cash)
 from sheets import alert, update_portfolio_sheet, get_manual_tickers
 
 
@@ -81,7 +82,10 @@ def process_order_batch(orders: list[dict] | str,
     port_total   = snap["total_val"]
     pos_val      = {p["ticker"]: p["value"] for p in snap["positions"]}
     held_qty     = {p["ticker"]: p["qty"] for p in snap["positions"]}
-    cash_left    = snap["cash"]            # 잔여 매수 가능 현금
+    # 실제 매수가능금액(주문가능현금) 우선. 조회 실패 시 예수금으로 폴백
+    cash_left    = get_orderable_cash()
+    if cash_left < 0:
+        cash_left = snap["cash"]
     pending_val  = defaultdict(float)
     try:
         from swing import get_swing_tickers
@@ -147,3 +151,7 @@ def process_order_batch(orders: list[dict] | str,
         if order_market("buy", ticker, qty):
             pending_val[ticker] += need_val
             cash_left -= need_val
+        else:
+            # 매수 실패(대개 자금 부족) → 이후 매수 시도 중단 (헛주문 방지)
+            skip_buys = True
+            alert("매수 실패 → 이번 배치 나머지 매수 중단", level="INFO")

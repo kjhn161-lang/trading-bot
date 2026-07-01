@@ -206,6 +206,31 @@ def get_portfolio_snapshot(account: str = KIS_ACCOUNT,
             "total_val": total}
 
 
+# ── 실제 매수가능금액 조회 ───────────────────────────
+def get_orderable_cash(ticker: str = "005930") -> float:
+    """
+    KIS 매수가능조회(inquire-psbl-order) → 실제 주문가능현금(원).
+    예수금이 아니라 '지금 당장 매수에 쓸 수 있는 돈'. 실패 시 -1.
+    """
+    url = f"{KIS_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-psbl-order"
+    params = {
+        "CANO": KIS_ACCOUNT, "ACNT_PRDT_CD": KIS_AC_CODE,
+        "PDNO": ticker, "ORD_UNPR": "0",
+        "ORD_DVSN": "01",              # 시장가 기준 조회
+        "CMA_EVLU_AMT_ICLD_YN": "N",
+        "OVRS_ICLD_YN": "N",
+    }
+    try:
+        js = _get_with_retry(url, "TTTC8908R", params)
+        if js.get("rt_cd") != "0":
+            return -1
+        out = js.get("output") or {}
+        # nrcvb_buy_amt(미수없는 매수금액) 우선, 없으면 ord_psbl_cash
+        return float(out.get("nrcvb_buy_amt") or out.get("ord_psbl_cash") or 0)
+    except Exception:
+        return -1
+
+
 # ── 시장가 주문 ──────────────────────────────────────
 def order_market(side: str, ticker: str, qty: int,
                  account_no: str = KIS_ACCOUNT,
