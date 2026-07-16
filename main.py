@@ -33,6 +33,7 @@ from webhook import start_webhook_server, tv_signals
 from swing import run_swing_cycle
 from tg_reader import start_tg_reader, drain_tg_picks, clear_tg_picks
 from journal import learning_summary
+from strategy import get_strategy_notes
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -66,7 +67,7 @@ param_ws = open_sheet("Param")
 
 def _build_gpt_prompt(price_json: str, news_prompt: str,
                       guidelines: list[str], holdings: str = "",
-                      learning: str = "") -> str:
+                      learning: str = "", strategy: str = "") -> str:
     answer_format = '[{"side":"BUY","ticker":"005930","qty":10}, ...]'
     return f"""
 너는 유능한 주식투자 전문가야. 데이 트레이딩 조언을 해줘.
@@ -78,6 +79,7 @@ def _build_gpt_prompt(price_json: str, news_prompt: str,
 
 뉴스 데이터: {news_prompt}
 매매 지침: {guidelines}
+{strategy}
 {learning}
 
 지금 사야 할 종목과 팔아야 할 종목을 알려줘.
@@ -433,7 +435,8 @@ def run_trading_loop():
 
                     prompt = _build_gpt_prompt(price_json, news_prompt,
                                                guidelines, _holdings_str,
-                                               learning_summary())
+                                               learning_summary(),
+                                               get_strategy_notes())
 
                     chat = client.chat.completions.create(
                         model=OPENAI_MODEL,

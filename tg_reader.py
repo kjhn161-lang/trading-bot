@@ -120,6 +120,30 @@ def _vip_beginner_summary(name: str, texts: list[str]) -> str:
         return f"(요약 실패: {e})\n원문:\n{joined[:800]}"
 
 
+def _extract_rules(texts: list[str]) -> list[str]:
+    """VIP 글에서 '매매 방법/규칙'만 추출 (종목 추천 제외)."""
+    joined = "\n---\n".join(texts)[:6000]
+    prompt = f"""
+다음 글에서 '매매 방법·규칙'만 짧은 문장으로 뽑아줘.
+(예: 손절 기준, 익절 기준, 진입/청산 타이밍, 분할매수, 비중 관리,
+시장 상황별 대응법 등 — 특정 종목 추천은 제외)
+JSON 문자열 배열로만 출력. 규칙이 없으면 [] 만. 마크다운 금지.
+
+글:
+{joined}
+"""
+    try:
+        chat = _client.chat.completions.create(
+            model=OPENAI_MODEL, messages=[{"role": "user", "content": prompt}])
+        txt = re.sub(r"```[^\n]*\n|\n```", "",
+                     (chat.choices[0].message.content or "").strip()).strip()
+        data = json.loads(txt)
+        return [str(x).strip() for x in data if str(x).strip()] \
+            if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
 async def _msg_username(m) -> str:
     """메시지 작성자 username(소문자) — 채널/그룹 모두 대응."""
     try:
@@ -169,6 +193,16 @@ async def _poll_once(client):
                         send_telegram(f"📊 {vip} 분석 정리\n\n{summary}")
                     except Exception:
                         pass
+                    # 매매 방법(규칙) 추출 → StrategyNotes 누적
+                    try:
+                        from strategy import add_rules
+                        rules = _extract_rules(vip_texts)
+                        if rules:
+                            add_rules(rules, source=vip)
+                            alert(f"[TG] {vip} 매매법 {len(rules)}개 학습", level="INFO")
+                    except Exception:
+                        pass
+
                     # 전략 반영: 종목 코드/의견 추출 → tg_picks ("VIP:" 라벨)
                     for it in _summarize(ch, vip_texts):
                         note = f"VIP({vip}) {it.get('sentiment','')}: {it.get('summary','')}"[:120]
