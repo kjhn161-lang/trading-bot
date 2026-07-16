@@ -263,6 +263,14 @@ def order_market(side: str, ticker: str, qty: int,
         return False
 
     alert(f"{ticker} {side.upper()} {qty}주 주문완료", level="INFO")
+
+    # 매도 체결 시 학습 저널에 결과 기록 (진입가 대비 수익률)
+    if side.lower() == "sell":
+        try:
+            from journal import record_close
+            record_close(ticker, get_price(ticker))
+        except Exception:
+            pass
     return True
 
 

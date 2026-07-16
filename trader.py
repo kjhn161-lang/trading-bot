@@ -67,12 +67,15 @@ def check_risk_exit(stop_pct: float = DEFAULT_STOP_PCT,
 
 
 def process_order_batch(orders: list[dict] | str,
-                        max_pct: float = 0.20):
+                        max_pct: float = 0.20,
+                        sources: dict | None = None):
     """
     GPT가 반환한 주문 리스트를 실행.
     max_pct: 종목당 포트폴리오 최대 비율
+    sources: {ticker: '리딩방'/'박세익VIP'/'트레이딩뷰'} — 학습 저널 소스 태깅
     """
     import time
+    sources = sources or {}
 
     if isinstance(orders, str):
         orders = json.loads(orders)
@@ -151,6 +154,12 @@ def process_order_batch(orders: list[dict] | str,
         if order_market("buy", ticker, qty):
             pending_val[ticker] += need_val
             cash_left -= need_val
+            try:
+                from journal import record_open
+                record_open(ticker, "", sources.get(ticker, "지표GPT"),
+                            price, qty)
+            except Exception:
+                pass
         else:
             # 매수 실패(대개 자금 부족) → 이후 매수 시도 중단 (헛주문 방지)
             skip_buys = True

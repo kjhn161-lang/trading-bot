@@ -32,6 +32,7 @@ from report import closing_briefing, us_closing_briefing
 from webhook import start_webhook_server, tv_signals
 from swing import run_swing_cycle
 from tg_reader import start_tg_reader, drain_tg_picks, clear_tg_picks
+from journal import learning_summary
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -64,7 +65,8 @@ param_ws = open_sheet("Param")
 
 
 def _build_gpt_prompt(price_json: str, news_prompt: str,
-                      guidelines: list[str], holdings: str = "") -> str:
+                      guidelines: list[str], holdings: str = "",
+                      learning: str = "") -> str:
     answer_format = '[{"side":"BUY","ticker":"005930","qty":10}, ...]'
     return f"""
 너는 유능한 주식투자 전문가야. 데이 트레이딩 조언을 해줘.
@@ -76,6 +78,7 @@ def _build_gpt_prompt(price_json: str, news_prompt: str,
 
 뉴스 데이터: {news_prompt}
 매매 지침: {guidelines}
+{learning}
 
 지금 사야 할 종목과 팔아야 할 종목을 알려줘.
 응답은 반드시 아래 JSON 형식만 출력해 (```json 같은 마크다운 절대 금지):
@@ -421,8 +424,16 @@ def run_trading_loop():
                             + " / ".join(f"{t} {n}" for t, n in tg_kr.items()))
                     news_prompt = "\n".join(news_parts)
 
+                    # 매매 소스 태깅 맵 (학습 저널용)
+                    src_map = {}
+                    for t in tv_watch:
+                        src_map[t] = "트레이딩뷰"
+                    for t, n in tg_kr.items():
+                        src_map[t] = "박세익VIP" if "VIP(" in n else "리딩방"
+
                     prompt = _build_gpt_prompt(price_json, news_prompt,
-                                               guidelines, _holdings_str)
+                                               guidelines, _holdings_str,
+                                               learning_summary())
 
                     chat = client.chat.completions.create(
                         model=OPENAI_MODEL,
@@ -446,7 +457,8 @@ def run_trading_loop():
                             alert("관망 – 주문 없음", level="INFO")
                         else:
                             try:
-                                process_order_batch(orders, max_pct=max_pct)
+                                process_order_batch(orders, max_pct=max_pct,
+                                                    sources=src_map)
                             except Exception as e:
                                 alert(f"주문 배치 오류: {e}", level="ERROR")
 
