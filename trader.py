@@ -66,6 +66,41 @@ def check_risk_exit(stop_pct: float = DEFAULT_STOP_PCT,
         pass
 
 
+def liquidate_all(include_manual: bool = True) -> bool:
+    """
+    보유 종목 전량 시장가 매도 (청산).
+    include_manual=True 면 수동관리(H열)·스윙 종목까지 전부 매도.
+    반환: 청산 시도 완료 여부
+    """
+    import time
+    try:
+        bal = get_balance()
+    except Exception as e:
+        alert(f"[청산] 잔고 조회 실패: {e}", level="ERROR", critical=True)
+        return False
+
+    targets = [p for p in bal if p["qty"] > 0]
+    if not targets:
+        alert("[청산] 보유 종목 없음 — 청산 완료", critical=True)
+        return True
+
+    if not include_manual:
+        skip = get_manual_tickers()
+        targets = [p for p in targets if p["ticker"] not in skip]
+
+    alert(f"[청산] 전량 매도 시작: {[p['ticker'] for p in targets]}",
+          critical=True)
+    ok = True
+    for p in targets:
+        time.sleep(0.6)   # KIS 초당 호출 제한 보호
+        if not order_market("sell", p["ticker"], p["qty"]):
+            ok = False
+            alert(f"[청산] {p['ticker']} 매도 실패", level="ERROR", critical=True)
+    alert("[청산] 전량 매도 주문 완료" if ok else "[청산] 일부 매도 실패 — 확인 필요",
+          critical=True)
+    return ok
+
+
 def process_order_batch(orders: list[dict] | str,
                         max_pct: float = 0.20,
                         sources: dict | None = None):

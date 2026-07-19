@@ -25,7 +25,7 @@ from market import (get_price, get_minute_candle, get_balance,
 from market_us import (get_price_us, get_minute_candle_us, get_balance_us,
                        order_us, is_us_market_open, US_MAX_USD)
 from indicators import add_indicators, latest_record, signal_row, safe_num
-from trader import check_risk_exit, process_order_batch
+from trader import check_risk_exit, process_order_batch, liquidate_all
 from discovery import discover_pool, morning_briefing
 from notify import send_telegram
 from report import closing_briefing, us_closing_briefing
@@ -57,6 +57,9 @@ tv_watch_us: dict[str, str] = {}
 last_swing_date: dt.date | None = None   # 스윙 사이클 실행일
 US_ENABLED = os.environ.get("US_ENABLED", "false").lower() == "true"   # 미국장 on/off
 SWING_ENABLED     = os.environ.get("SWING_ENABLED", "false").lower() == "true"
+# 전량 청산 모드: LIQUIDATE_ALL=true 면 개장 후 09:05 에 전 종목 매도 → 자동 정지
+LIQUIDATE_ALL     = os.environ.get("LIQUIDATE_ALL", "false").lower() == "true"
+_liquidated       = False   # 청산 완료 후 매매 정지 플래그
 DISCOVERY_ENABLED = os.environ.get("DISCOVERY_ENABLED", "false").lower() == "true"
 
 client = OpenAI(api_key=OPENAI_API_KEY)
@@ -291,6 +294,23 @@ def run_trading_loop():
             tp_pct   = float(P.get("TAKE_PCT", DEFAULT_TAKE_PCT))
             max_pct  = float(P.get("MAX_POS_PCT", DEFAULT_MAX_PCT * 100)) / 100
             print(f"-- STOP {stop_pct}%  TP {tp_pct}%  MAX {max_pct*100:.0f}%")
+
+            # ①-0 전량 청산 모드: 09:05 이후 1회 전 종목 매도 → 이후 매매 정지
+            if LIQUIDATE_ALL:
+                global _liquidated
+                if not _liquidated and now.time() >= dt.time(9, 5):
+                    liquidate_all(include_manual=True)
+                    _liquidated = True
+                    try:
+                        send_telegram(
+                            "🛑 전량 청산 완료 — 봇 매매를 정지합니다.\n"
+                            "다시 매매하려면 Railway 에서 LIQUIDATE_ALL 을 false 로 바꾸세요.")
+                    except Exception:
+                        pass
+                if _liquidated:
+                    print("--- 청산 완료: 매매 정지 상태 ---")
+                    time.sleep(LOOP_INTERVAL_SEC)
+                    continue
 
             # ②-0 스윙 사이클 (SWING_ENABLED=true 일 때만, 하루 1회 09:10 이후)
             if (SWING_ENABLED and last_swing_date != now.date()
