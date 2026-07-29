@@ -31,7 +31,8 @@ from notify import send_telegram
 from report import closing_briefing, us_closing_briefing
 from webhook import start_webhook_server, tv_signals
 from swing import run_swing_cycle
-from tg_reader import start_tg_reader, drain_tg_picks, clear_tg_picks
+from tg_reader import (start_tg_reader, drain_tg_picks, clear_tg_picks,
+                       drain_vip_orders)
 from journal import learning_summary
 from strategy import get_strategy_notes
 
@@ -60,6 +61,8 @@ SWING_ENABLED     = os.environ.get("SWING_ENABLED", "false").lower() == "true"
 # 전량 청산 모드: LIQUIDATE_ALL=true 면 개장 후 09:05 에 전 종목 매도 → 자동 정지
 LIQUIDATE_ALL     = os.environ.get("LIQUIDATE_ALL", "false").lower() == "true"
 _liquidated       = False   # 청산 완료 후 매매 정지 플래그
+# 리딩방(박세익) 추종 모드: 단타 지표판단 끄고 VIP 매수/매도 신호만 실행
+FOLLOW_MODE       = os.environ.get("FOLLOW_MODE", "false").lower() == "true"
 DISCOVERY_ENABLED = os.environ.get("DISCOVERY_ENABLED", "false").lower() == "true"
 
 client = OpenAI(api_key=OPENAI_API_KEY)
@@ -321,8 +324,27 @@ def run_trading_loop():
                 except Exception as e:
                     alert(f"[스윙] 사이클 오류: {e}", level="ERROR")
 
-            # ② 손절·익절 검사 (단타)
+            # ② 손절·익절 검사 (안전장치 — 어느 모드든 유지)
             check_risk_exit(stop_pct, tp_pct)
+
+            # ②-1 리딩방(박세익) 추종 모드: 단타 지표판단 대신 VIP 신호만 실행
+            if FOLLOW_MODE:
+                vips = drain_vip_orders()
+                if vips:
+                    orders = [{"side": v["action"], "ticker": v["ticker"],
+                               "qty": 99999}   # 수량은 한도·현금으로 자동 조정
+                              for v in vips]
+                    src = {v["ticker"]: "박세익VIP" for v in vips}
+                    alert(f"[추종] 박세익 신호 실행: "
+                          f"{[(v['action'], v['ticker']) for v in vips]}",
+                          level="INFO")
+                    try:
+                        process_order_batch(orders, max_pct=max_pct, sources=src)
+                    except Exception as e:
+                        alert(f"[추종] 주문 오류: {e}", level="ERROR")
+                print("--- 추종모드 대기 ---")
+                time.sleep(LOOP_INTERVAL_SEC)
+                continue
 
             # ③ 종목 pool (Param 시트 B6:B + 자동 탐색)
             manual_pool = [c[0] for c in param_ws.get("B6:B") if c]

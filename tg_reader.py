@@ -7,6 +7,7 @@
 """
 import os, re, json, time, asyncio, threading
 import datetime as dt
+from collections import deque
 from zoneinfo import ZoneInfo
 
 from config import OPENAI_API_KEY, OPENAI_MODEL
@@ -41,6 +42,17 @@ tg_picks_us: dict[str, str] = {}
 def drain_tg_picks():
     """현재 리딩방 신호 스냅샷 반환 (KR, US)."""
     return dict(tg_picks_kr), dict(tg_picks_us)
+
+
+# 박세익(VIP) 매수/매도 실행 큐 (추종 모드에서 main 이 소비)
+vip_orders: deque = deque(maxlen=50)
+
+
+def drain_vip_orders():
+    """대기 중인 VIP 매매 신호를 꺼내 반환하고 큐를 비운다."""
+    out = list(vip_orders)
+    vip_orders.clear()
+    return out
 
 
 def clear_tg_picks():
@@ -203,12 +215,20 @@ async def _poll_once(client):
                     except Exception:
                         pass
 
-                    # 전략 반영: 종목 코드/의견 추출 → tg_picks ("VIP:" 라벨)
+                    # 전략 반영: 종목 코드/의견 추출 → tg_picks + 매매 실행 큐
                     for it in _summarize(ch, vip_texts):
-                        note = f"VIP({vip}) {it.get('sentiment','')}: {it.get('summary','')}"[:120]
+                        sentiment = str(it.get("sentiment", "")).strip()
+                        note = f"VIP({vip}) {sentiment}: {it.get('summary','')}"[:120]
+                        action = ("buy" if "매수" in sentiment
+                                  else "sell" if "매도" in sentiment else "")
                         for code in it.get("codes", []) or []:
-                            if re.fullmatch(r"\d{6}", str(code).strip()):
-                                tg_picks_kr[str(code).strip()] = note
+                            code = str(code).strip()
+                            if re.fullmatch(r"\d{6}", code):
+                                tg_picks_kr[code] = note
+                                if action:   # 매수/매도 신호만 실행 큐에 적재
+                                    vip_orders.append(
+                                        {"ticker": code, "action": action,
+                                         "note": note})
                         for sym in it.get("us", []) or []:
                             if re.fullmatch(r"[A-Z]{1,5}", str(sym).strip().upper()):
                                 tg_picks_us[str(sym).strip().upper()] = note
