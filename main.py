@@ -35,6 +35,7 @@ from tg_reader import (start_tg_reader, drain_tg_picks, clear_tg_picks,
                        drain_vip_orders)
 from journal import learning_summary
 from strategy import get_strategy_notes
+from dca import run_dca, DCA_TICKER, DCA_AMOUNT, DCA_DAY
 
 # ── 전역 상태 ────────────────────────────────────────
 tz             = ZoneInfo("Asia/Seoul")
@@ -63,6 +64,8 @@ LIQUIDATE_ALL     = os.environ.get("LIQUIDATE_ALL", "false").lower() == "true"
 _liquidated       = False   # 청산 완료 후 매매 정지 플래그
 # 리딩방(박세익) 추종 모드: 단타 지표판단 끄고 VIP 매수/매도 신호만 실행
 FOLLOW_MODE       = os.environ.get("FOLLOW_MODE", "false").lower() == "true"
+# 월 적립식 모드: 매달 지수 ETF 자동 매수, 매도 안 함 (그 외 매매 전부 끔)
+DCA_MODE          = os.environ.get("DCA_MODE", "false").lower() == "true"
 DISCOVERY_ENABLED = os.environ.get("DISCOVERY_ENABLED", "false").lower() == "true"
 
 client = OpenAI(api_key=OPENAI_API_KEY)
@@ -289,6 +292,15 @@ def run_trading_loop():
             HIST_BUF.clear()
             candle_cache.clear()
             last_time.clear()
+
+        # ★ 월 적립식 모드: 매달 1회 ETF 매수만 하고 그 외 매매는 전부 생략
+        if DCA_MODE:
+            try:
+                run_dca(now)
+            except Exception as e:
+                alert(f"[적립] 오류: {e}", level="WARN")
+            time.sleep(LOOP_INTERVAL_SEC)
+            continue
 
         try:
             # ① 파라미터 로드
