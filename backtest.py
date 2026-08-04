@@ -89,9 +89,10 @@ def _fwd_returns(df, signal_date, horizons=(1, 3, 5, 10)):
 
 
 # ── A. 박세익 신호 사후검증 ──────────────────────────
-def analyze_signals():
+def analyze_signals(vip_only=False):
     print("\n" + "=" * 55)
-    print("A. 박세익/리딩방 신호 사후검증")
+    print("A. " + ("박세익(VIP) 신호만" if vip_only else "전체 리딩방")
+          + " 신호 사후검증")
     print("=" * 55)
     rows = _sheet("TelegramFeed")[1:]
     signals = []
@@ -99,6 +100,8 @@ def analyze_signals():
         if len(r) < 4:
             continue
         when, _ch, tickers, summary = r[0], r[1], r[2], r[3]
+        if vip_only and "VIP" not in _ch:
+            continue
         text = f"{tickers} {summary}"
         codes = set(re.findall(r"\d{6}", text))
         if not codes:
@@ -217,8 +220,194 @@ def backtest_rule(codes=None, rsi_buy=30, take=5.0, stop=-5.0, max_days=10):
         print("  → 조건을 만족한 매매가 없습니다.")
 
 
+# ── 대표 전략 비교 ───────────────────────────────────
+# 검증용 대표 종목 바스켓 (대형주 위주)
+BASKET = ["005930", "000660", "035420", "005380", "035720",
+          "373220", "207940", "000270", "005490", "068270"]
+
+
+def _strat_rsi(df, take=5.0, stop=-5.0, maxd=10):
+    r = _rsi(df["close"]); c = df["close"].values; out = []
+    i = 15
+    while i < len(df) - 1:
+        if r.iloc[i] < 30:
+            e = c[i]; ret = None
+            for j in range(i + 1, min(i + 1 + maxd, len(df))):
+                x = (c[j] / e - 1) * 100
+                if x >= take or x <= stop:
+                    ret = x; i = j; break
+            if ret is None:
+                ret = (c[min(i + maxd, len(df) - 1)] / e - 1) * 100; i += maxd
+            out.append(ret)
+        i += 1
+    return out
+
+
+def _strat_ma(df):
+    s20 = df["close"].rolling(20).mean(); s60 = df["close"].rolling(60).mean()
+    c = df["close"].values; out = []; entry = None
+    for i in range(60, len(df)):
+        golden = s20.iloc[i] > s60.iloc[i] and s20.iloc[i-1] <= s60.iloc[i-1]
+        dead = s20.iloc[i] < s60.iloc[i] and s20.iloc[i-1] >= s60.iloc[i-1]
+        if entry is None and golden:
+            entry = c[i]
+        elif entry is not None and dead:
+            out.append((c[i] / entry - 1) * 100); entry = None
+    return out
+
+
+def _strat_breakout(df, n=20, hold=10, stop=-5.0):
+    hi = df["close"].rolling(n).max().shift(1); c = df["close"].values; out = []
+    i = n
+    while i < len(df) - 1:
+        if c[i] > (hi.iloc[i] or 0):
+            e = c[i]; ret = None
+            for j in range(i + 1, min(i + 1 + hold, len(df))):
+                x = (c[j] / e - 1) * 100
+                if x <= stop:
+                    ret = x; i = j; break
+            if ret is None:
+                ret = (c[min(i + hold, len(df) - 1)] / e - 1) * 100; i += hold
+            out.append(ret)
+        i += 1
+    return out
+
+
+def _report(name, trades, hold_rets):
+    if trades:
+        win = sum(1 for t in trades if t > 0) / len(trades) * 100
+        avg = sum(trades) / len(trades)
+        print(f"  {name:12s} 매매 {len(trades):3d}건  승률 {win:4.0f}%  "
+              f"거래당평균 {avg:+5.2f}%  종목평균누적 {sum(hold_rets)/len(hold_rets):+6.1f}%"
+              if hold_rets else "")
+    else:
+        print(f"  {name:12s} 매매 없음")
+
+
+def compare_strategies(codes=None, months=12):
+    print("\n" + "=" * 62)
+    print(f"대표 전략 비교  (대형주 {len(codes or BASKET)}종목, 최근 {months}개월)")
+    print("=" * 62)
+    codes = codes or BASKET
+    res = {"역추세RSI": ([], []), "추세MA교차": ([], []),
+           "돌파20일": ([], []), "단순보유": ([], [])}
+    for code in codes:
+        df = naver_daily(code, months)
+        if len(df) < 70:
+            continue
+        for name, fn in (("역추세RSI", _strat_rsi),
+                         ("추세MA교차", _strat_ma),
+                         ("돌파20일", _strat_breakout)):
+            t = fn(df)
+            res[name][0].extend(t)
+            res[name][1].append(sum(t))
+        bh = (df["close"].iloc[-1] / df["close"].iloc[0] - 1) * 100
+        res["단순보유"][0].append(bh); res["단순보유"][1].append(bh)
+    print(f"  {'전략':12s} {'결과'}")
+    for name, (trades, holds) in res.items():
+        _report(name, trades, holds)
+    print("\n  ※ '거래당평균'=한 번 매매의 평균 손익, "
+          "'종목평균누적'=종목별 전체기간 합산 손익 평균")
+
+
+# ── 저빈도 전략 엄밀 백테스트 ─────────────────────────
+# 수수료·세금 (편도, 비율). ETF 는 증권거래세 면제
+_FEE = 0.00015                # 매매 수수료(편도)
+_TAX_STOCK = 0.0023           # 국내주식 매도세 (ETF는 0)
+
+
+def _metrics(equity: list[float], years: float):
+    """총수익률, CAGR, MDD(최대낙폭) 계산."""
+    if not equity or equity[0] <= 0:
+        return 0, 0, 0
+    total = (equity[-1] / equity[0] - 1) * 100
+    cagr = ((equity[-1] / equity[0]) ** (1 / max(years, 0.1)) - 1) * 100
+    peak = equity[0]; mdd = 0
+    for v in equity:
+        peak = max(peak, v)
+        mdd = min(mdd, (v / peak - 1) * 100)
+    return round(total, 1), round(cagr, 1), round(mdd, 1)
+
+
+def _strat_buyhold(df, is_etf):
+    c = df["close"].values
+    fee = (1 - _FEE)
+    eq = [c[i] / c[0] for i in range(len(c))]
+    # 진입 수수료만 반영 (청산 안 함)
+    eq = [e * fee for e in eq]
+    return eq, 0
+
+
+def _strat_dca(df, is_etf, monthly=1.0):
+    """매월 첫 거래일 일정액 매수 → 계속 보유. equity=평가액/총투입."""
+    c = df["close"]
+    invested = 0.0; shares = 0.0; eq = []; buys = 0
+    last_month = None
+    for date, price in c.items():
+        ym = (date.year, date.month)
+        if ym != last_month:            # 이달 첫 거래일 매수
+            last_month = ym
+            invested += monthly
+            shares += monthly * (1 - _FEE) / price
+            buys += 1
+        eq.append(shares * price / invested if invested else 1.0)
+    return eq, buys
+
+
+def _strat_ma200(df, is_etf):
+    """200일선 위면 보유, 아래로 이탈 시 전량 현금 (추세필터)."""
+    c = df["close"]; ma = c.rolling(200).mean()
+    cash = 1.0; shares = 0.0; eq = []; trades = 0
+    tax = 0 if is_etf else _TAX_STOCK
+    for i, (date, price) in enumerate(c.items()):
+        if i >= 200:
+            above = price > ma.iloc[i]
+            if above and shares == 0:                 # 매수
+                shares = cash * (1 - _FEE) / price; cash = 0; trades += 1
+            elif (not above) and shares > 0:          # 매도
+                cash = shares * price * (1 - _FEE - tax); shares = 0; trades += 1
+        eq.append(cash + shares * price)
+    base = eq[199] if len(eq) > 200 else eq[0]
+    eq = [e / base for e in eq[199:]] if len(eq) > 200 else eq
+    return eq, trades
+
+
+def compare_lowfreq():
+    targets = {"069500 KODEX200": ("069500", True),
+               "379800 KODEX美S&P500": ("379800", True)}
+    print("\n" + "=" * 68)
+    print("저빈도 전략 백테스트 (지수 ETF, 2020~현재, 수수료·세금 반영)")
+    print("=" * 68)
+    for label, (code, is_etf) in targets.items():
+        df = naver_daily(code, months=80)
+        if len(df) < 250:
+            print(f"\n[{label}] 데이터 부족")
+            continue
+        years = len(df) / 252
+        print(f"\n[{label}]  ({df.index[0].date()} ~ {df.index[-1].date()}, "
+              f"약 {years:.1f}년)")
+        print(f"  {'전략':16s} {'총수익':>8s} {'연환산':>8s} {'최대낙폭':>8s} {'매매':>5s}")
+        for name, fn in (("단순보유", _strat_buyhold),
+                         ("월적립DCA", _strat_dca),
+                         ("200일선필터", _strat_ma200)):
+            eq, trades = fn(df, is_etf)
+            t, cagr, mdd = _metrics(eq, years)
+            print(f"  {name:16s} {t:+7.1f}% {cagr:+7.1f}% {mdd:+7.1f}% {trades:5d}")
+    print("\n  ※ 총수익=전체기간, 연환산(CAGR)=연평균, 최대낙폭(MDD)=고점대비 최대 하락")
+    print("  ※ 낙폭이 작을수록 '버티기 쉬운' 전략. DCA는 매달 투입 기준이라 총수익 개념이 다름")
+
+
 if __name__ == "__main__":
     which = sys.argv[1].upper() if len(sys.argv) > 1 else "ALL"
+    if which == "VIP":
+        analyze_signals(vip_only=True)
+        sys.exit()
+    if which in ("CMP", "COMPARE"):
+        compare_strategies()
+        sys.exit()
+    if which in ("LOW", "LOWFREQ"):
+        compare_lowfreq()
+        sys.exit()
     if which in ("A", "ALL"):
         analyze_signals()
     if which in ("B", "ALL"):
