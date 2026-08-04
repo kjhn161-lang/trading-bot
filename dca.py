@@ -20,6 +20,8 @@ from sheets import _get_or_create_ws, _retry, alert
 DCA_TICKER = os.environ.get("DCA_TICKER", "069500").strip()
 DCA_AMOUNT = float(os.environ.get("DCA_AMOUNT", "200000"))
 DCA_DAY    = int(os.environ.get("DCA_DAY", "1"))
+# 알림 전용 모드: true 면 실제 주문 없이 텔레그램 알림만 (ISA 수동매수용)
+DCA_ALERT_ONLY = os.environ.get("DCA_ALERT_ONLY", "false").lower() == "true"
 
 # ── B: 하락 구간 추가매수 ────────────────────────────
 # 고점 대비 하락률(%) 구간들. 각 구간 첫 통과 시 DIP_AMOUNT 매수
@@ -80,8 +82,16 @@ def _recent_peak(code: str, days: int) -> float:
         return 0
 
 
+def _stock_name():
+    from market import get_stock_names
+    try:
+        return get_stock_names([DCA_TICKER]).get(DCA_TICKER, DCA_TICKER)
+    except Exception:
+        return DCA_TICKER
+
+
 def _buy(now, amount, buy_type):
-    """공통 매수 실행. 성공 시 (qty, price) 반환, 실패 시 None."""
+    """공통 매수. 알림전용 모드면 주문 없이 텔레그램 안내만 하고 성공 처리."""
     try:
         price = get_price(DCA_TICKER)
     except Exception as e:
@@ -89,6 +99,29 @@ def _buy(now, amount, buy_type):
         return None
     if price <= 0:
         return None
+
+    # ── 알림 전용 (ISA 수동매수) ──
+    if DCA_ALERT_ONLY:
+        est_qty = int(amount // price)
+        try:
+            from notify import send_telegram
+            send_telegram(
+                f"🔔 [{buy_type}] 매수 타이밍입니다\n"
+                f"{_stock_name()}({DCA_TICKER}) 현재가 {price:,.0f}원\n"
+                f"→ ISA 계좌에서 약 {amount:,.0f}원(≈{est_qty}주) 직접 매수하세요.\n"
+                f"※ 팔지 말고 계속 모으는 게 원칙!")
+        except Exception:
+            pass
+        try:
+            _retry(_ws().append_row,
+                   [now.strftime("%Y-%m-%d %H:%M"), DCA_TICKER, est_qty,
+                    round(price), round(est_qty * price), buy_type + "(알림)"],
+                   value_input_option="USER_ENTERED")
+        except Exception:
+            pass
+        alert(f"[적립] {buy_type} 알림 발송 (수동매수)", level="INFO")
+        return (est_qty, price)
+
     cash = get_orderable_cash(DCA_TICKER)
     if cash < 0:
         cash = amount
